@@ -21,6 +21,7 @@ function serviceWorker(): Plugin {
       const src = readFileSync(join(import.meta.dirname, 'pwa/sw.js'), 'utf8');
       const code = src.replace("'8ball-__VERSION__'", `'8ball-${hash.digest('hex').slice(0, 12)}'`).replace('= __ASSETS__', `= ${JSON.stringify(assets)}`);
       writeFileSync(join(out, 'sw.js'), code);
+      writeFileSync(join(out, '.nojekyll'), ''); // GitHub Pages: serve every file exactly as built
     },
   };
 }

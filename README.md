@@ -32,6 +32,7 @@ Needs Node.js 22 or newer.
 npm install
 npm run dev        # http://localhost:5173
 npm run build      # type-check, then write the site to dist/
+npm run build:pages  # the same, into docs/ for GitHub Pages
 npm run preview    # serve dist/ on http://localhost:4173
 ```
 
@@ -40,7 +41,7 @@ npm run preview    # serve dist/ on http://localhost:4173
 `dist/` is a plain static site with relative paths, so it works at a domain root or in a sub-folder. **It must be served over HTTPS**, or installing and offline play will not work.
 
 - **Netlify, Vercel, Cloudflare Pages:** build command `npm run build`, output folder `dist`.
-- **GitHub Pages:** publish the contents of `dist/`.
+- **GitHub Pages:** in Settings > Pages, choose "Deploy from a branch", `main`, `/docs`. The site is the built copy in `docs/`, so after changing the game run `npm run build:pages` and commit `docs/` too. Do not choose `/ (root)`: that publishes the TypeScript source, which browsers cannot run, and the game never gets past its loading screen.
 - **Your own server:** copy `dist/` into the web root. Serve `sw.js` with `Cache-Control: no-cache` so updates are found quickly.
 
 The game is stored for offline play on the first visit. After you deploy a new version, players get it once they have closed every open copy of the game.
