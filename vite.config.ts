@@ -26,9 +26,17 @@ function serviceWorker(): Plugin {
   };
 }
 
+/** Drops the redirect to docs/ in index.html. It is only for the source page when published without a build. */
+function removeRedirect(): Plugin {
+  return {
+    name: 'remove-redirect',
+    transformIndexHtml: { order: 'pre', handler: (html) => html.replace(/\s*<!--[^>]*-->\s*<script data-unbuilt>.*?<\/script>/, '') },
+  };
+}
+
 export default defineConfig({
   base: './', // works from a domain root or any sub-folder
-  plugins: [serviceWorker()],
+  plugins: [removeRedirect(), serviceWorker()],
   worker: { format: 'es' },
   build: { target: 'es2022', chunkSizeWarningLimit: 900 },
   server: { host: '0.0.0.0', allowedHosts: true },
