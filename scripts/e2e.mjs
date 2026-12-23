@@ -1,0 +1,367 @@
+/**
+ * Plays the built game in a real browser with real pointer, touch and key events.
+ *   npm run build && CHROME_PATH=/path/to/chrome npm run test:e2e
+ */
+import { preview } from 'vite';
+import puppeteer from 'puppeteer-core';
+
+const only = process.argv[2]; // desktop, controls or touch; all when omitted
+const shots = process.env.SHOTS; // optional folder for screenshots
+const server = await preview({ preview: { port: 4199, host: '127.0.0.1' }, logLevel: 'error' });
+const url = 'http://127.0.0.1:4199/?test';
+const browser = await puppeteer.launch({
+  executablePath: process.env.CHROME_PATH,
+  headless: process.env.CHROME_HEADLESS === 'shell' ? 'shell' : true,
+  protocolTimeout: 240000,
+  args: ['--no-sandbox', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required', ...(process.env.CHROME_ARGS?.split(' ') ?? [])],
+});
+let failures = 0;
+const check = (name, ok, extra = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra !== '' ? ` (${extra})` : ''}`);
+  if (!ok) failures++;
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function open(viewport, ctx) {
+  const page = await (ctx ?? browser).newPage();
+  await page.setViewport(viewport);
+  page.on('pageerror', (e) => check('no page errors', false, e.message));
+  page.on('console', (m) => m.type() === 'error' && check('no console errors', false, m.text()));
+  await page.goto(url);
+  await page.waitForFunction('window.app', { timeout: 90000 });
+  // Software rendering is slow; low detail changes nothing about play.
+  await page.evaluate(() => app.stage.setQuality('low'));
+  return page;
+}
+const click = (page, text, sel = 'button') => page.evaluate((t, s) => {
+  const b = [...document.querySelectorAll(s)].filter((x) => x.offsetParent && x.textContent.trim().startsWith(t)).at(-1);
+  if (!b) throw new Error(`no button "${t}"`);
+  b.click();
+}, text, sel);
+const box = (page, sel) => page.$eval(sel, (e) => { const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+/** Run game time forward without waiting for the slow renderer. */
+const advance = (page, seconds) => page.evaluate((s) => { const m = app.match; for (let i = 0; i < s * 60 && m; i++) m.update(1 / 60); }, seconds);
+const untilIdle = (page) => page.evaluate(async () => {
+  const m = app.match;
+  for (let i = 0; i < 200000; i++) {
+    if (m.phase === 'over' || (m.phase === 'aim' && !m.player.ai)) return m.phase;
+    if (m.phase === 'think') await new Promise((r) => setTimeout(r, 30));
+    else m.update(1 / 60);
+  }
+  return 'stuck';
+});
+const snap = async (page, name) => shots && (await page.evaluate(() => { app.stage.cut(); app.tick(0.016); }), await wait(250), await page.screenshot({ path: `${shots}/${name}.png` }));
+
+/* ---------- desktop: mouse and keyboard ---------- */
+if (!only || only === 'desktop') {
+  const page = await open({ width: 1280, height: 720 });
+  await snap(page, 'home');
+  await click(page, 'Practice');
+  check('first match shows the instructions', await page.$eval('.modal h2', (e) => e.textContent === 'How to play'));
+  await click(page, 'Got it');
+
+  const p = await box(page, '.power-track');
+  const x = p.x + p.w / 2;
+  await page.mouse.move(x, p.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(x, p.y + p.h * 0.8, { steps: 4 });
+  const drawn = await page.evaluate(() => app.match.aim.power);
+  check('dragging the slider draws the cue', drawn > 0.6, drawn.toFixed(2));
+  await page.mouse.move(x, p.y + 20, { steps: 3 });
+  await page.mouse.up();
+  check('sliding back to the top cancels', await page.evaluate(() => app.match.phase === 'aim' && app.match.aim.power === 0));
+
+  await page.mouse.move(x, p.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(x, p.y + p.h, { steps: 4 });
+  await page.mouse.up();
+  await page.evaluate(() => app.tick(0.1));
+  check('releasing plays the shot', await page.evaluate(() => ['strike', 'roll'].includes(app.match.phase)));
+  await advance(page, 15);
+  const spread = await page.evaluate(() => app.match.world.balls.filter((b) => b.id && (b.state !== 0 || b.x < 0.4)).length);
+  check('the break scatters the rack and settles', spread >= 3 && (await page.evaluate(() => app.match.phase)) === 'aim', `${spread} balls moved up-table`);
+  await snap(page, 'after-break');
+
+  const target = await page.evaluate(() => { const b = app.match.world.balls.find((q) => q.id && q.state === 0); const s = app.stage.toScreen(b.x, b.y); const c = app.match.world.balls[0]; return { ...s, a: Math.atan2(b.y - c.y, b.x - c.x) }; });
+  await page.mouse.click(target.x, target.y);
+  check('clicking a ball aims at it', Math.abs((await page.evaluate(() => app.match.aim.angle)) - target.a) < 0.001);
+  const a0 = await page.evaluate(() => app.match.aim.angle);
+  await page.mouse.move(500, 300);
+  await page.mouse.down();
+  await page.mouse.move(560, 420, { steps: 6 });
+  await page.mouse.up();
+  check('dragging the table turns the cue', Math.abs((await page.evaluate(() => app.match.aim.angle)) - a0) > 0.02);
+
+  const a1 = await page.evaluate(() => app.match.aim.angle);
+  await page.keyboard.down('ArrowLeft');
+  await page.evaluate(() => { for (let i = 0; i < 20; i++) app.tick(0.016); });
+  await page.keyboard.up('ArrowLeft');
+  check('arrow keys aim', (await page.evaluate(() => app.match.aim.angle)) !== a1);
+  await page.keyboard.press('KeyW');
+  check('W adds top spin', (await page.evaluate(() => app.match.aim.top)) > 0.05);
+  await page.keyboard.press('KeyC');
+  check('C changes the view', (await page.evaluate(() => app.stage.view)) === 'cue');
+  await snap(page, 'cue-view');
+  await page.keyboard.press('KeyC');
+  await page.keyboard.press('KeyC');
+  await click(page, 'Undo');
+  check('undo restores the rack', await page.evaluate(() => app.match.onTable.length === 15));
+
+  await page.keyboard.press('Escape');
+  check('Escape pauses', (await page.$eval('.modal h2', (e) => e.textContent)) === 'Paused');
+  await click(page, 'Settings');
+  await click(page, 'Left', '.modal .seg');
+  check('slider side can be changed mid-match', (await box(page, '.power')).x < 200);
+  await click(page, 'Right', '.modal .seg');
+  await click(page, 'Done');
+  await page.keyboard.press('Escape');
+  await click(page, 'Leave table');
+  check('leaving returns to the menu', !!(await page.$('.home')));
+
+  /* A complete match against the computer, with a scripted player in the first seat. */
+  await click(page, 'Versus computer');
+  await click(page, 'Easy', '.tier');
+  let end = '';
+  for (let i = 0; i < 150 && end !== 'over'; i++) {
+    end = await untilIdle(page);
+    if (end !== 'aim') break;
+    await page.evaluate(() => {
+      const m = app.match;
+      m.setAngle(m.aim.angle + (Math.random() - 0.5) * 0.06);
+      m.setPower(m.breakShot ? 1 : 0.35 + Math.random() * 0.3);
+      m.shoot();
+    });
+    if (i === 3) await snap(page, 'match');
+  }
+  check('a match against the computer reaches a result', end === 'over');
+  await page.waitForSelector('.result', { timeout: 60000 });
+  await snap(page, 'result');
+  check('the match is recorded', await page.evaluate(() => JSON.parse(localStorage['eight-ball-pool']).history.length === 1));
+  await click(page, 'Rematch');
+  check('rematch starts a clean rack', await page.evaluate(() => app.match.onTable.length === 15 && app.match.phase !== 'over'));
+  await untilIdle(page);
+  await page.keyboard.press('Escape');
+  await click(page, 'Concede');
+  await click(page, 'Concede', '.modal-actions button');
+  await page.waitForSelector('.result', { timeout: 60000 });
+  await click(page, 'Main menu');
+
+  /* Tournament survives a reload between rounds. */
+  await click(page, 'Tournament');
+  await click(page, 'Easy Cup', '.tier');
+  await click(page, 'Play quarter-final');
+  await page.evaluate(() => { const m = app.match; m.end(0, 'eight-potted'); });
+  await page.waitForSelector('.result', { timeout: 60000 });
+  await click(page, 'See the bracket');
+  check('winning a tie advances the bracket', (await page.$eval('.sheet-foot p', (e) => e.textContent)).startsWith('Semi-final'));
+  await snap(page, 'bracket');
+  await page.reload();
+  await page.waitForFunction('window.app', { timeout: 90000 });
+  check('tournament progress is saved', await page.evaluate(() => document.querySelector('.home').textContent.includes('semi-final')));
+  for (const r of ['daily', 'gear', 'awards', 'stats', 'settings', 'profile', 'local']) {
+    await page.evaluate((q) => app.go(q), r);
+    const wide = await page.evaluate(() => { const b = document.querySelector('.sheet-body'); return b.scrollWidth - b.clientWidth; });
+    check(`${r} screen fits`, wide <= 1);
+    await snap(page, r);
+  }
+
+  /* Offline */
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.reload();
+  await page.waitForFunction('navigator.serviceWorker.controller', { timeout: 60000 });
+  await new Promise((r) => server.httpServer.close(r) && server.httpServer.closeAllConnections());
+  await page.reload();
+  await page.waitForFunction('window.app', { timeout: 90000 });
+  await click(page, 'Practice');
+  check('practice works with the server gone', await page.evaluate(() => { app.match.setPower(0.9); return app.match.shoot(); }));
+  await click(page, 'Pause', '[aria-label=Pause]').catch(() => page.evaluate(() => app.pause()));
+  await click(page, 'Leave table');
+  await click(page, 'Versus computer');
+  await click(page, 'Hard', '.tier');
+  const st = await untilIdle(page);
+  check('computer opponents work offline', st === 'aim');
+  await page.close();
+  server.httpServer.listen(4199, '127.0.0.1');
+}
+
+/* ---------- every remaining control ---------- */
+if (!only || only === 'controls') {
+  const ctx = await browser.createBrowserContext();
+  const page = await open({ width: 1280, height: 720 }, ctx);
+  const saved = (f) => page.evaluate(`(${f})(JSON.parse(localStorage['eight-ball-pool']))`);
+  const mid = async (sel) => { const r = await box(page, sel); return [r.x + r.w / 2, r.y + r.h / 2, r]; };
+  await click(page, 'Practice');
+  await click(page, 'Got it');
+
+  const [wx, wy] = await mid('.wheel');
+  const a0 = await page.evaluate(() => app.match.aim.angle);
+  await page.mouse.move(wx, wy);
+  await page.mouse.down();
+  await page.mouse.move(wx, wy + 40, { steps: 4 });
+  await page.mouse.up();
+  const da = Math.abs((await page.evaluate(() => app.match.aim.angle)) - a0);
+  check('the fine wheel makes small changes', da > 0.001 && da < 0.06, da.toFixed(4));
+
+  await page.click('.spin-btn');
+  const [px, py, pr] = await mid('.pad');
+  await page.mouse.click(px + pr.w * 0.2, py + pr.h * 0.25);
+  const spin = await page.evaluate(() => ({ ...app.match.aim }));
+  check('the spin pad sets side and draw', spin.side > 0.15 && spin.top < -0.15, `${spin.side.toFixed(2)}, ${spin.top.toFixed(2)}`);
+  await snap(page, 'spin');
+  await click(page, 'Centre');
+  check('centre clears the spin', await page.evaluate(() => app.match.aim.side === 0 && app.match.aim.top === 0));
+  await click(page, 'Done');
+
+  await click(page, 'Scatter');
+  check('scatter lays out an open table', await page.evaluate(() => { const b = app.match.world.balls; return b.filter((q) => q.id && q.x < 0).length > 2; }));
+  await click(page, 'Move ball');
+  await page.evaluate(() => { app.stage.cut(); app.tick(0.016); });
+  const from = await page.evaluate(() => app.stage.toScreen(app.match.world.balls[0].x, app.match.world.balls[0].y));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(700, 380, { steps: 12 });
+  await page.mouse.up();
+  const put = await page.evaluate(() => { const c = app.match.world.balls[0]; const s = app.stage.toScreen(c.x, c.y); return { d: Math.hypot(s.x - 700, s.y - 380), clear: app.match.world.balls.every((b) => !b.id || Math.hypot(b.x - c.x, b.y - c.y) > 0.057) }; });
+  check('ball in hand follows the pointer without overlapping', put.d < 70 && put.clear, `${put.d.toFixed(0)}px`);
+  await click(page, 'Rack');
+  check('rack restores fifteen balls', await page.evaluate(() => app.match.onTable.length === 15 && app.match.breakShot));
+
+  await page.goBack().catch(() => {});
+  await page.waitForSelector('.modal');
+  check('the back button pauses', (await page.$eval('.modal h2', (e) => e.textContent)) === 'Paused');
+  await click(page, 'Settings');
+  await click(page, 'Button', '.modal .seg');
+  await click(page, 'Done');
+  const [tx, , t] = await mid('.power-track');
+  await page.mouse.click(tx, t.y + t.h * 0.7);
+  check('Shoot button mode keeps the power set', await page.evaluate(() => app.match.phase === 'aim' && app.match.aim.power > 0.5));
+  await click(page, 'Shoot');
+  check('Shoot button plays the shot', await page.evaluate(() => app.match.phase === 'strike' || app.match.phase === 'roll'));
+  await page.evaluate(() => app.pause());
+  await click(page, 'Leave table');
+
+  await click(page, 'Equipment');
+  for (const [tab, item] of [['Tables', 'Broadcast Blue'], ['Cues', ''], ['Balls', '']]) {
+    await click(page, tab, '.seg');
+    if (item) {
+      await click(page, item, '.item');
+      check('items need enough coins', (await page.$eval('.gear-foot button', (b) => b.disabled && b.textContent)).includes('You need'));
+    }
+    await page.evaluate(() => { for (let i = 0; i < 5; i++) app.tick(0.1); });
+    await snap(page, `gear-${tab}`);
+  }
+
+  /* Give this save some coins and finished challenges, then reload into it. */
+  await page.evaluate(() => { const p = JSON.parse(localStorage['eight-ball-pool']); p.coins = 5000; p.xp = 1e5; p.settings.callEight = true; p.settings.shotClock = 30; localStorage['eight-ball-pool'] = JSON.stringify(p); });
+  await page.reload();
+  await page.waitForFunction('window.app', { timeout: 90000 });
+  await click(page, 'Equipment');
+  await click(page, 'Tables', '.seg');
+  await click(page, 'Broadcast Blue', '.item');
+  await click(page, 'Unlock for');
+  const label = await page.$eval('.gear-foot button', (b) => b.textContent);
+  if (label.startsWith('Use')) await click(page, 'Use this');
+  check('buying takes the coins and equips the table', await saved((p) => p.coins === 4600 && p.equipped.table === 'broadcast'));
+  await page.keyboard.press('Escape');
+
+  await click(page, 'Daily');
+  const goals = await page.evaluate(() => [...document.querySelectorAll('.card')].length);
+  check('three daily challenges are offered', goals === 3);
+  await page.evaluate(() => { const p = JSON.parse(localStorage['eight-ball-pool']); for (const k of Object.keys(p.daily.progress ?? {})) p.daily.progress[k] = 99; if (Array.isArray(p.daily.progress)) p.daily.progress = [99, 99, 99]; localStorage['eight-ball-pool'] = JSON.stringify(p); });
+  await page.reload();
+  await page.waitForFunction('window.app', { timeout: 90000 });
+  await click(page, 'Daily');
+  const before = await saved((p) => p.coins);
+  await click(page, 'Collect');
+  check('a finished challenge pays out once', (await saved((p) => p.coins)) > before && (await page.$$eval('.card .state', (e) => e.filter((x) => x.textContent.includes('Collected')).length)) === 1);
+  await page.keyboard.press('Escape');
+
+  await page.evaluate(() => app.go('settings'));
+  await click(page, 'C', '.key');
+  await page.keyboard.press('KeyV');
+  check('keys can be remapped', await saved((p) => p.settings.keys.camera === 'KeyV'));
+  await page.keyboard.press('Escape');
+
+  /* Called pocket and shot clock */
+  await click(page, 'Two players');
+  await click(page, 'Start match');
+  await page.keyboard.press('KeyV');
+  check('the remapped key works in play', (await page.evaluate(() => app.stage.view)) === 'cue');
+  await page.keyboard.press('KeyV');
+  await page.keyboard.press('KeyV');
+  await page.evaluate(() => {
+    const m = app.match;
+    for (const b of m.world.balls) if (b.id && b.id < 8) b.state = 2;
+    m.breakShot = false;
+    m.groups = m.current ? ['stripes', 'solids'] : ['solids', 'stripes'];
+    m.world.place(0, 0, 0);
+    m.world.place(8, 0.8, 0.35);
+    m.ballInHand = false;
+    m.setAngle(Math.atan2(0.35, 0.8));
+    m.setPower(0.5);
+    app.hud.refresh();
+  });
+  check('the 8 cannot be played before a pocket is called', !(await page.evaluate(() => app.match.shoot())));
+  await page.evaluate(() => { app.stage.cut(); app.tick(0.016); });
+  await snap(page, 'call-pocket');
+  const pocket = await page.evaluate(() => app.stage.toScreen(1.27, 0.635));
+  await page.mouse.click(pocket.x, pocket.y);
+  check('tapping a pocket calls it', await page.evaluate(() => app.match.calledPocket !== null));
+  const turn = await page.evaluate(() => app.match.current);
+  await advance(page, 31);
+  check('running out the shot clock passes the turn', (await page.evaluate(() => app.match.current)) !== turn && (await page.evaluate(() => app.match.ballInHand)));
+  await page.evaluate(() => app.pause());
+  await click(page, 'Leave table');
+
+  await page.evaluate(() => app.go('settings'));
+  await click(page, 'Erase all progress');
+  await click(page, 'Erase everything');
+  check('erasing resets the save', await page.evaluate(() => document.querySelector('.home').textContent.includes('Level 1')));
+  await ctx.close();
+}
+
+/* ---------- phones and tablets: touch ---------- */
+if (!only || only === 'touch') for (const [name, vp] of Object.entries({
+  'phone landscape': { width: 740, height: 360, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+  'phone portrait': { width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+  tablet: { width: 1024, height: 768, isMobile: true, hasTouch: true, deviceScaleFactor: 1 },
+})) {
+  const ctx = await browser.createBrowserContext();
+  const page = await open(vp, ctx);
+  await snap(page, `${name.replace(' ', '-')}-home`);
+  const over = await page.evaluate(() => [...document.querySelectorAll('.home button')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.top < 0; }).map((b) => b.textContent));
+  check(`${name}: every menu button is on screen`, !over.length, over.join());
+  await click(page, 'Two players');
+  await click(page, 'Start match');
+  await click(page, 'Got it');
+  const fits = await page.evaluate(() => {
+    app.stage.cut();
+    app.tick(0.016);
+    const ins = app.hud.insets();
+    return [[-1.26, -0.7], [1.26, -0.7], [1.26, 0.7], [-1.26, 0.7]].every(([x, y]) => { const s = app.stage.toScreen(x, y); return s.x > ins.left - 3 && s.x < innerWidth - ins.right + 3 && s.y > ins.top - 3 && s.y < innerHeight - ins.bottom + 3; });
+  });
+  check(`${name}: the whole table is clear of the controls`, fits);
+  await snap(page, `${name.replace(' ', '-')}-game`);
+  const cue = await page.evaluate(() => app.stage.toScreen(app.match.world.balls[0].x, app.match.world.balls[0].y));
+  const y0 = await page.evaluate(() => app.match.world.balls[0].y);
+  await page.touchscreen.touchStart(cue.x, cue.y);
+  await page.touchscreen.touchMove(cue.x + 18, cue.y + 25);
+  await page.touchscreen.touchEnd();
+  check(`${name}: the cue ball can be dragged for the break`, Math.abs((await page.evaluate(() => app.match.world.balls[0].y)) - y0) > 0.01);
+  const p = await box(page, '.power-track');
+  await page.touchscreen.touchStart(p.x + p.w / 2, p.y + 15);
+  await page.touchscreen.touchMove(p.x + p.w / 2, p.y + p.h * 0.6);
+  await page.touchscreen.touchMove(p.x + p.w / 2, p.y + p.h);
+  await page.touchscreen.touchEnd();
+  await page.evaluate(() => app.tick(0.1));
+  check(`${name}: pull and release shoots`, await page.evaluate(() => ['strike', 'roll'].includes(app.match.phase)));
+  await advance(page, 20);
+  check(`${name}: play continues`, (await page.evaluate(() => app.match.phase)) === 'aim');
+  await snap(page, `${name.replace(' ', '-')}-play`);
+  await ctx.close();
+}
+
+await browser.close();
+await server.close();
+console.log(failures ? `\n${failures} failed` : '\nAll checks passed');
+process.exit(failures ? 1 : 0);
