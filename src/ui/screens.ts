@@ -123,6 +123,13 @@ const GAME_INFO: Record<GameId, { title: string; text: string; facts: string }> 
   blackball: { title: 'Blackball', text: 'The British pub game. Reds against yellows, and a foul hands over a free shot.', facts: '7 reds, 7 yellows, 1 black' },
   free: { title: 'Free Play', text: 'No opponent, no fouls, no clock. Pick your balls and arrange them as you like.', facts: 'Undo any shot' },
 };
+/** How each game can be played, shown as chips under its card. */
+const GAME_TAGS: Record<GameId, string[]> = {
+  eight: ['Quick match', 'Versus computer', 'Two players'],
+  pyramid: ['Quick match', 'Versus computer', 'Two players'],
+  blackball: ['Quick match', 'Versus computer', 'Two players'],
+  free: ['Solo practice', 'Four layouts'],
+};
 function games(app: Shell) {
   viaGames = true;
   const cards = h('div', { class: 'games', role: 'radiogroup', 'aria-label': 'Game' });
@@ -144,9 +151,13 @@ function games(app: Shell) {
   };
   for (const g of GAMES) {
     const i = GAME_INFO[g];
+    const played = profile.history.filter((m) => (m.game ?? 'eight') === g);
+    const won = played.filter((m) => m.won).length;
     cards.append(button([
       h('img', { src: `./games/${g}.jpg`, alt: '', width: 720, height: 720, draggable: 'false' }),
-      h('span', { class: 'game-text' }, h('b', {}, i.title), h('span', {}, i.text), h('em', {}, i.facts)),
+      h('span', { class: 'game-text' }, h('b', {}, i.title), h('span', {}, i.text), h('em', {}, i.facts),
+        h('span', { class: 'mode-tags' }, GAME_TAGS[g].map((t) => h('i', {}, t))),
+        played.length ? h('span', { class: 'muted' }, `${played.length} played · ${won} won`) : null),
     ], () => { picked = g; show(); }, 'game', { role: 'radio' }));
   }
   show();

@@ -89,9 +89,15 @@ input[type='range']::-moz-range-thumb { width: 22px; height: 22px; border-radius
 .btn.mode.primary { background: var(--brass); padding: 13px 16px; }
 .btn.mode.primary b { font-size: 29px; font-weight: 700; }
 .btn.mode.primary span { color: #4a3509; }
+.btn.mode.entry { border-color: #6b5424; background: linear-gradient(90deg, #23301f, #131d18e6); }
+.btn.mode.entry b { color: var(--brass); }
 .home-nav { display: flex; gap: 4px; flex-wrap: wrap; margin-left: -10px; }
 .btn.nav { background: transparent; border-color: transparent; padding: 8px 12px; font-size: 15px; }
 .btn.nav em { font: 700 14px/1 var(--display); background: var(--brass); color: var(--brass-ink); padding: 3px 7px; border-radius: 9px; }
+
+/* ---------- game mode selection ---------- */
+.mode-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.mode-tags i { font-style: normal; font-size: 12px; font-weight: 600; color: var(--brass); border: 1px solid #6b5424; background: #e0a83a14; border-radius: 999px; padding: 2px 9px; }
 
 /* ---------- sheets ---------- */
 .sheet { position: absolute; inset: 0 auto 0 0; width: min(560px, 100%); display: grid; grid-template-rows: auto 1fr; background: var(--panel); border-right: 1px solid var(--line); animation: slide .28s cubic-bezier(.2, .8, .3, 1); }
