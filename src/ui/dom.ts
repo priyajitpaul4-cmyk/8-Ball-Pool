@@ -55,13 +55,20 @@ export function icon(name: keyof typeof PATHS | string) {
   return s;
 }
 
+/** Ball set shown by `ball()`: the player's own, or a mode's set (reds and yellows). */
+let palette: BallSkin | null = null;
+export function setBallPalette(skin: BallSkin | null) {
+  palette = skin;
+}
+
 /** A pool ball drawn in CSS. Used for the scoreboard and as player avatars. */
 export function ball(id: number, cls = '') {
-  const skin = findItem('balls', profile.equipped.balls) as BallSkin;
-  const stripe = id > 8;
+  const skin = (palette ?? findItem('balls', profile.equipped.balls)) as BallSkin;
+  const stripe = id > 8 && !skin.flat;
+  const colour = id ? (skin.full ? skin.full[id - 1] : skin.colors[(stripe ? id - 8 : id) - 1]) : skin.cue;
   return h('span', {
     class: `ball ${stripe ? 'stripe' : ''} ${cls}`,
-    style: { '--c': id ? skin.colors[(stripe ? id - 8 : id) - 1] : skin.cue, '--w': stripe ? (skin.stripeBase ?? skin.white) : skin.cue, '--d': skin.disc, '--i': skin.ink },
+    style: { '--c': colour, '--w': stripe ? (skin.stripeBase ?? skin.white) : skin.cue, '--d': skin.disc, '--i': skin.ink },
     'aria-hidden': true,
   }, id ? h('i', {}, id) : null);
 }

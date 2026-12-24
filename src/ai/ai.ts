@@ -2,6 +2,7 @@ import { gauss, makeRng, type Rng } from '../physics/rng';
 import { BALL_R as R, FOOT_X, HALF_L, HALF_W, HEAD_X, POCKETS } from '../physics/table';
 import { ACTIVE, MAX_SPEED, World } from '../physics/world';
 import { summarise } from '../game/rules';
+import type { GameKind } from '../game/modes';
 
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'expert';
 export const DIFFICULTIES: Difficulty[] = ['easy', 'medium', 'hard', 'expert'];
@@ -37,6 +38,8 @@ export interface AiRequest {
   breakShot: boolean;
   ballInHand: boolean;
   difficulty: Difficulty;
+  /** Rule set in play; the 8-ball only ends the frame in some of them. */
+  game?: GameKind;
   seed: number;
   /** Stop searching after this many milliseconds and play the best shot so far. */
   budgetMs?: number;
@@ -176,7 +179,9 @@ function score(ctx: Ctx, c: Candidate, w: World, s: ReturnType<typeof summarise>
   const { req, skill } = ctx;
   const potted = s.pocketed.map((p) => p.ball);
   const eightShot = req.targets.length === 1 && req.targets[0] === 8;
-  if (potted.includes(8) && !eightShot) return -20;
+  // In Combo Pyramid the 8 is an ordinary ball, not a frame-winner to avoid.
+  const eightEnds = (req.game ?? 'eight') !== 'pyramid';
+  if (eightEnds && potted.includes(8) && !eightShot) return -20;
   if (potted.includes(0)) return eightShot && potted.includes(8) ? -20 : -5;
   if (s.firstHit === null || !req.targets.includes(s.firstHit) || !s.railAfterContact) return -4;
   if (eightShot) {

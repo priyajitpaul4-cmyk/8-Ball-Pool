@@ -1,4 +1,5 @@
 import type { Difficulty } from '../ai/ai';
+import type { GameKind } from '../game/modes';
 import type { ItemKind } from './catalog';
 
 export type Mode = 'practice' | 'ai' | 'quick' | 'local' | 'tournament';
@@ -63,6 +64,8 @@ export interface Stats {
 export interface HistoryEntry {
   at: number;
   mode: Mode;
+  /** Game mode played; missing on entries saved before modes existed (eight ball). */
+  game?: GameKind;
   opponent: string;
   avatar: number;
   difficulty: Difficulty | null;

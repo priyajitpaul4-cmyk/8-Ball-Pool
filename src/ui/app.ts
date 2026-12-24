@@ -1,11 +1,12 @@
 import { audio } from '../audio/audio';
 import { Match, type MatchConfig } from '../game/match';
+import { BLACKBALL_SKIN, type GameKind } from '../game/modes';
 import { advance, ROUNDS } from '../game/tournament';
 import { Stage } from '../render/stage';
 import type { ItemKind } from '../store/catalog';
 import { awardTitle, notices, recordMatch } from '../store/progress';
 import { profile, save, type Action } from '../store/store';
-import { ball, button, coins, h, icon, modal } from './dom';
+import { ball, button, coins, h, icon, modal, setBallPalette } from './dom';
 import { bindTable, cycleCamera, Hud } from './hud';
 import { helpModal, quickMatch, render, settingsBody, type Route, type Shell } from './screens';
 
@@ -18,8 +19,19 @@ const REASON: Record<string, [won: string, lost: string]> = {
   'eight-early': ['8-ball potted too early', '8-ball potted too early'],
   'eight-foul': ['Foul on the 8-ball', 'Foul on the 8-ball'],
   'eight-wrong-pocket': ['8-ball in the wrong pocket', '8-ball in the wrong pocket'],
+  'pyramid-clear': ['Table cleared on points', 'Table cleared on points'],
   forfeit: ['Match conceded', 'Match conceded'],
 };
+/** The same endings, named for the black under British rules. */
+const BLACK_REASON: Record<string, [won: string, lost: string]> = {
+  ...REASON,
+  'eight-potted': ['Black potted', 'Black potted'],
+  'eight-early': ['Black potted too early', 'Black potted too early'],
+  'eight-foul': ['Foul on the black', 'Foul on the black'],
+  'eight-wrong-pocket': ['Black in the wrong pocket', 'Black in the wrong pocket'],
+};
+const reasonLine = (reason: string, won: boolean, game: GameKind) =>
+  ((game === 'blackball' ? BLACK_REASON : REASON)[reason] ?? ['', ''])[won ? 0 : 1];
 
 /** Ties the stage, the current match and the interface together and runs the frame loop. */
 export class App implements Shell {
@@ -112,7 +124,9 @@ export class App implements Shell {
     this.route = r;
     if (r !== 'gear') {
       this.stage.mode = 'menu';
+      this.stage.setGame('eight');
       this.stage.setSkins(profile.equipped);
+      setBallPalette(null);
     }
     const el = render(r, this);
     if (same) el.classList.add('still');
@@ -180,7 +194,10 @@ export class App implements Shell {
     this.screenEl = null;
     this.hud?.el.remove();
     this.hud = null;
+    const game = c.game ?? 'eight';
     this.stage.setSkins(profile.equipped);
+    this.stage.setGame(game);
+    setBallPalette(game === 'blackball' ? BLACKBALL_SKIN : null);
     this.stage.reset();
     const buzz = (ms: number) => s.vibration && navigator.vibrate?.(ms);
     const m: Match = new Match(c, {
@@ -286,7 +303,7 @@ export class App implements Shell {
     const [a, b] = m.tally;
     const opp = m.config.players[1];
     return recordMatch({
-      mode: m.config.mode, won: winner === 0, opponent: opp.name, avatar: opp.avatar, difficulty: opp.ai, reason,
+      mode: m.config.mode, game: m.config.game, won: winner === 0, opponent: opp.name, avatar: opp.avatar, difficulty: opp.ai, reason,
       shots: a.shots, pots: a.pots, bestRun: a.bestRun, fouls: a.fouls, seconds: m.seconds,
       runout: winner === 0 && m.breaker === 0 && b.shots === 0 && a.shots > 0 && a.shots === a.pots,
       comeback: winner === 0 && m.comeback[0],
@@ -296,6 +313,7 @@ export class App implements Shell {
   private finish(winner: 0 | 1, reason: string) {
     const m = this.match!;
     const { mode, players } = m.config;
+    const game = m.config.game ?? 'eight';
     const pay = this.record(winner, reason);
     const won = winner === 0;
     let title = mode === 'local' ? `${players[winner].name} wins` : won ? 'You win' : 'You lose';
@@ -316,7 +334,7 @@ export class App implements Shell {
       actions.push(button('See the bracket', () => this.leave(), 'primary'));
     } else {
       actions.push(
-        mode === 'quick' ? button('Next match', () => this.start(quickMatch()), 'primary') : button('Rematch', () => {
+        mode === 'quick' ? button('Next match', () => this.start(quickMatch(game)), 'primary') : button('Rematch', () => {
           m.restart();
           this.overlay(null);
           this.hud?.refresh();
@@ -330,9 +348,11 @@ export class App implements Shell {
     const line = (l: string, a: string | number, b: string | number) => h('tr', {}, h('td', {}, a), h('th', {}, l), h('td', {}, b));
     const mins = `${Math.floor(m.seconds / 60)}:${String(Math.floor(m.seconds % 60)).padStart(2, '0')}`;
     const body = h('div', { class: 'result' },
-      h('p', { class: 'lead' }, `${REASON[reason]?.[won ? 0 : 1] ?? ''}${extra ? `. ${extra}` : ''}`),
+      h('p', { class: 'lead' }, `${reasonLine(reason, won, game)}${extra ? `. ${extra}` : ''}`),
       h('div', { class: 'vs' }, players.map((p, i) => h('div', { class: i === winner ? 'winner' : '' }, ball(p.avatar, 'big'), h('b', {}, p.name), i === winner ? h('span', { class: 'win-tag' }, icon('trophy'), 'Winner') : null))),
-      h('table', { class: 'compare' }, h('tbody', {}, line('Shots potted', pct(0), pct(1)), line('Best run', m.tally[0].bestRun, m.tally[1].bestRun), line('Fouls', m.tally[0].fouls, m.tally[1].fouls))),
+      h('table', { class: 'compare' }, h('tbody', {},
+        ...(game === 'pyramid' ? [line('Points', m.score[0], m.score[1])] : []),
+        line('Shots potted', pct(0), pct(1)), line('Best run', m.tally[0].bestRun, m.tally[1].bestRun), line('Fouls', m.tally[0].fouls, m.tally[1].fouls))),
       h('p', { class: 'reward' }, h('span', {}, `Match time ${mins}`), prize ? h('span', {}, '+', coins(prize)) : null, pay.xp ? h('span', {}, `+${pay.xp} experience`) : null),
     );
     // Let the last ball drop before covering the table.

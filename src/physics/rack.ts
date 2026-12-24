@@ -28,6 +28,48 @@ export function rackBalls(w: World, rng: Rng) {
   randomiseSpin(w, rng);
 }
 
+/** Combo Pyramid: all fifteen balls in numeric order, apex first — every ball is neutral. */
+export function rackPyramid(w: World, rng: Rng) {
+  for (const b of w.balls) b.state = OUT;
+  const pitch = 2 * R + 0.00012;
+  let k = 1;
+  for (let row = 0; row < 5; row++) {
+    for (let i = 0; i <= row; i++) {
+      const jx = (rng() - 0.5) * 0.00012;
+      const jy = (rng() - 0.5) * 0.00012;
+      w.place(k++, FOOT_X + row * pitch * 0.8660254 + jx, (i - row / 2) * pitch + jy);
+    }
+  }
+  w.place(0, HEAD_X, 0);
+  randomiseSpin(w, rng);
+}
+
+/** Blackball: reds and yellows alternating through the triangle with the black in the middle. */
+export function rackBlackball(w: World, rng: Rng) {
+  for (const b of w.balls) b.state = OUT;
+  const slots: number[] = new Array(15).fill(0);
+  slots[4] = 8; // centre of the triangle, as in an eight-ball rack
+  const reds = shuffle([1, 2, 3, 4, 5, 6, 7], rng);
+  const yellows = shuffle([9, 10, 11, 12, 13, 14, 15], rng);
+  let redNext = rng() < 0.5;
+  for (let i = 0; i < 15; i++) {
+    if (slots[i]) continue;
+    slots[i] = redNext ? reds.pop()! : yellows.pop()!;
+    redNext = !redNext;
+  }
+  const pitch = 2 * R + 0.00012;
+  let k = 0;
+  for (let row = 0; row < 5; row++) {
+    for (let i = 0; i <= row; i++) {
+      const jx = (rng() - 0.5) * 0.00012;
+      const jy = (rng() - 0.5) * 0.00012;
+      w.place(slots[k++], FOOT_X + row * pitch * 0.8660254 + jx, (i - row / 2) * pitch + jy);
+    }
+  }
+  w.place(0, HEAD_X, 0);
+  randomiseSpin(w, rng);
+}
+
 /** Random open layout for practice. */
 export function scatterBalls(w: World, rng: Rng) {
   for (const b of w.balls) b.state = OUT;

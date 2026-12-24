@@ -1,4 +1,5 @@
 import type { Match } from '../game/match';
+import { colourName, GAME_NAME } from '../game/modes';
 import { ballsOf } from '../game/rules';
 import { ACTIVE, MAX_SPIN } from '../physics/world';
 import { audio } from '../audio/audio';
@@ -112,24 +113,45 @@ export class Hud {
     this.players.forEach((p, i) => {
       const g = m.groups[i as 0 | 1];
       p.root.classList.toggle('active', m.current === i && m.phase !== 'over');
+      // Combo Pyramid has no groups: the scoreboard carries each player's points.
+      if (m.game === 'pyramid') {
+        const key = `py:${m.score[i]}`;
+        if (key === p.key) return;
+        p.key = key;
+        p.group.textContent = 'points';
+        p.balls.replaceChildren(h('b', { class: 'sb-score' }, String(m.score[i])));
+        return;
+      }
       const left = g ? ballsOf(g).filter((b) => on.has(b)) : [];
       const key = g ? `${g}:${left.join()}` : 'open';
       if (key === p.key) return;
       p.key = key;
-      p.group.textContent = g ?? '';
+      p.group.textContent = g ? colourName(m.game, g) : '';
       if (!g) p.balls.replaceChildren(...Array.from({ length: 7 }, () => h('span', { class: 'slot' })));
       else {
         const icons = ballsOf(g).map((b) => (on.has(b) ? ball(b) : h('span', { class: 'slot' })));
-        p.balls.replaceChildren(...(left.length ? icons : [ball(8, 'pop'), h('span', { class: 'on-eight' }, 'on the 8')]));
+        p.balls.replaceChildren(...(left.length ? icons : [ball(8, 'pop'), h('span', { class: 'on-eight' }, m.game === 'blackball' ? 'on the black' : 'on the 8')]));
       }
     });
     if (m.practice) {
       const t = m.tally[0];
-      this.centre.replaceChildren(h('b', {}, `${m.onTable.length} left`), h('span', {}, `${t.pots}/${t.shots} shots potted`), h('span', {}, `Run ${t.run}`));
+      this.centre.replaceChildren(
+        h('b', {}, `${m.onTable.length} left`),
+        h('span', {}, `${t.pots}/${t.shots} shots potted`),
+        h('span', {}, m.game === 'free' ? `Rack ${m.racks + 1}` : `Run ${t.run}`),
+      );
     } else {
-      const label = m.phase === 'over' ? 'Finished' : m.breakShot ? 'Break' : !m.groups[0] ? 'Open table' : m.shootingEight ? 'For the 8' : (m.config.title ?? '8-ball');
+      const label = m.phase === 'over' ? 'Finished'
+        : m.breakShot ? 'Break'
+          : m.game === 'pyramid' ? GAME_NAME.pyramid
+            : !m.groups[0] ? 'Open table'
+              : m.shootingEight ? (m.game === 'blackball' ? 'For the black' : 'For the 8')
+                : (m.config.title ?? '8-ball');
       const clock = m.config.shotClock && m.humanTurn ? Math.max(0, Math.ceil(m.clock)) : null;
-      this.centre.replaceChildren(h('b', {}, label), h('span', { class: clock !== null && clock <= 10 ? 'late' : '' }, clock !== null ? `${clock}s` : m.config.title && label !== m.config.title ? m.config.title : ''));
+      const sub = clock !== null ? `${clock}s`
+        : m.game === 'pyramid' ? `${m.score[0]} – ${m.score[1]}`
+          : m.config.title && label !== m.config.title ? m.config.title : '';
+      this.centre.replaceChildren(h('b', {}, label), h('span', { class: clock !== null && clock <= 10 ? 'late' : '' }, sub));
       if (clock !== null && clock <= 5 && clock > 0) audio.tick();
     }
     const human = m.humanTurn;
@@ -139,7 +161,7 @@ export class Hud {
     const p = m.player;
     this.hint.textContent =
       m.phase === 'think' ? `${p.name} is lining up` :
-      human && m.needsCall ? 'Tap a pocket to call the 8-ball' :
+      human && m.needsCall ? (m.game === 'blackball' ? 'Tap a pocket to call the black' : 'Tap a pocket to call the 8-ball') :
       human && m.ballInHand ? (m.breakShot ? 'Drag the cue ball behind the line, then break' : 'Ball in hand: drag the cue ball anywhere') : '';
     this.hint.hidden = !this.hint.textContent;
     this.syncAim();

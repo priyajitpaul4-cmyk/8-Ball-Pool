@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { predict, type Prediction } from '../game/predict';
 import { speedOf, type Match } from '../game/match';
+import { BLACKBALL_SKIN, type GameKind } from '../game/modes';
 import { BALL_R as R, HALF_L, HALF_W, POCKETS } from '../physics/table';
 import { ACTIVE, World } from '../physics/world';
 import { rackBalls } from '../physics/rack';
@@ -52,6 +53,7 @@ export class Stage {
   private time = 0;
   private demo = new World();
   private skins: Record<ItemKind, string> = { table: '', cue: '', balls: '' };
+  private game: GameKind = 'eight';
   private quality: Quality = 'high';
   private autoQuality = true;
   private fpsAcc = 0;
@@ -98,8 +100,20 @@ export class Stage {
   setSkins(ids: Record<ItemKind, string>) {
     if (ids.table !== this.skins.table) this.table.setSkin(findItem('table', ids.table) as TableSkin);
     if (ids.cue !== this.skins.cue) this.cue.setSkin(findItem('cue', ids.cue) as CueSkin);
-    if (ids.balls !== this.skins.balls) this.balls.setSkin(findItem('balls', ids.balls) as BallSkin, this.quality === 'low' ? 512 : 1024);
+    if (ids.balls !== this.skins.balls) this.balls.setSkin(this.ballSkin(), this.quality === 'low' ? 512 : 1024);
     this.skins = { ...ids };
+  }
+
+  /** The ball set the current game mode needs: the player's own, or reds and yellows. */
+  private ballSkin(): BallSkin {
+    return this.game === 'blackball' ? BLACKBALL_SKIN : (findItem('balls', this.skins.balls) as BallSkin);
+  }
+
+  /** Swap the ball set when a match starts or the menu comes back. */
+  setGame(game: GameKind) {
+    if (game === this.game) return;
+    this.game = game;
+    this.balls.setSkin(this.ballSkin(), this.quality === 'low' ? 512 : 1024);
   }
 
   setQuality(q: Settings['quality']) {

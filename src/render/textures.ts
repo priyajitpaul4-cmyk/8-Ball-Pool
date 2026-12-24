@@ -102,8 +102,8 @@ export function ballTexture(id: number, skin: BallSkin, size = 1024) {
     g.fillRect(0, H - 17 * k, W, 17 * k);
     return texture(c);
   }
-  const stripe = id > 8;
-  const color = skin.colors[(stripe ? id - 8 : id) - 1];
+  const stripe = id > 8 && !skin.flat;
+  const color = skin.full ? skin.full[id - 1] : skin.colors[(stripe ? id - 8 : id) - 1];
   g.fillStyle = stripe ? (skin.stripeBase ?? skin.white) : color;
   g.fillRect(0, 0, W, H);
   if (stripe) {

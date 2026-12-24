@@ -155,10 +155,17 @@ if (!only || only === 'desktop') {
   await click(page, 'See the bracket');
   check('winning a tie advances the bracket', (await page.$eval('.sheet-foot p', (e) => e.textContent)).startsWith('Semi-final'));
   await snap(page, 'bracket');
-  await page.reload();
+  /* Some headless Chromium builds never report the lifecycle event for this
+     reload even though the document boots fine; wait for the app itself
+     instead of trusting the navigation watcher. */
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 });
+  } catch {
+    console.log('note: reload lifecycle event was slow, waiting for the app');
+  }
   await page.waitForFunction('window.app', { timeout: 90000 });
   check('tournament progress is saved', await page.evaluate(() => document.querySelector('.home').textContent.includes('semi-final')));
-  for (const r of ['daily', 'gear', 'awards', 'stats', 'settings', 'profile', 'local']) {
+  for (const r of ['daily', 'gear', 'awards', 'stats', 'settings', 'profile', 'local', 'modes']) {
     await page.evaluate((q) => app.go(q), r);
     const wide = await page.evaluate(() => { const b = document.querySelector('.sheet-body'); return b.scrollWidth - b.clientWidth; });
     check(`${r} screen fits`, wide <= 1);

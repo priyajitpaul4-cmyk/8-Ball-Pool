@@ -32,6 +32,10 @@ export interface CueSkin extends Item {
 
 export interface BallSkin extends Item {
   colors: string[]; // 1..8 (stripes reuse 1..7)
+  /** Exact colours for balls 1..15, when a game mode needs its own set (blackball). */
+  full?: string[];
+  /** Draw balls 9..15 solid instead of striped. */
+  flat?: boolean;
   white: string;
   cue: string;
   disc: string;

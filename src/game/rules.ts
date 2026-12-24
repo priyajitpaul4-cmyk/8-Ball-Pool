@@ -45,6 +45,8 @@ export interface RulesState {
   onTable: number[];
   /** Pocket nominated for the 8-ball, or null when no call is required. */
   calledPocket: number | null;
+  /** Points each player held before the shot (Combo Pyramid). */
+  scores?: [number, number];
 }
 
 export interface Outcome {
@@ -61,11 +63,16 @@ export interface Outcome {
     | 'eight-foul'
     | 'eight-wrong-pocket'
     | 'illegal-break'
+    | 'pyramid-clear'
     | 'foul'
     | 'continue'
     | 'miss';
   spotEight: boolean;
   rerack: boolean;
+  /** Balls to put back on the table: re-spotted colours (blackball) or foul pots (pyramid). */
+  respot?: number[];
+  /** Points the shooter earned this shot, including the combo bonus (Combo Pyramid). */
+  scored?: number;
 }
 
 /** Balls the shooter may legally strike first. */

@@ -1,12 +1,13 @@
 import type { AiShot, Difficulty } from '../ai/ai';
 import { requestShot } from '../ai/client';
 import { makeRng, type Rng } from '../physics/rng';
-import { rackBalls, scatterBalls, spotBall } from '../physics/rack';
+import { scatterBalls, spotBall } from '../physics/rack';
 import { BALL_R, FOOT_X, HALF_L, HALF_W, HEAD_X, POCKETS } from '../physics/table';
 import { ACTIVE, MAX_SPEED, MAX_SPIN, STEP, World, type PhysicsEvent } from '../physics/world';
 import { recordShot } from '../store/progress';
 import type { Mode } from '../store/store';
-import { groupOf, judge, legalTargets, onEight, summarise, type FoulReason, type Group, type Outcome, type RulesState } from './rules';
+import { colourName, judgeFor, rackFor, type GameKind } from './modes';
+import { groupOf, legalTargets, onEight, summarise, type FoulReason, type Group, type Outcome, type RulesState } from './rules';
 
 export interface PlayerInfo {
   name: string;
@@ -16,6 +17,8 @@ export interface PlayerInfo {
 
 export interface MatchConfig {
   mode: Mode;
+  /** Rule set; defaults to eight ball so older configs keep working. */
+  game?: GameKind;
   players: PlayerInfo[];
   callEight: boolean;
   shotClock: number;
@@ -68,6 +71,10 @@ export class Match {
   calledPocket: number | null = null;
   aim = { angle: 0, power: 0, side: 0, top: 0 };
   tally: PlayerTally[] = [0, 1].map(() => ({ shots: 0, pots: 0, fouls: 0, run: 0, bestRun: 0 }));
+  /** Combo Pyramid points. */
+  score: [number, number] = [0, 0];
+  /** Free Play racks cleared this session. */
+  racks = 0;
   breaker: 0 | 1 = 0;
   winner: 0 | 1 | null = null;
   comeback: [boolean, boolean] = [false, false];
@@ -103,6 +110,10 @@ export class Match {
   get practice() {
     return this.config.mode === 'practice';
   }
+  /** Rule set in play. */
+  get game(): GameKind {
+    return this.config.game ?? 'eight';
+  }
   get player() {
     return this.config.players[this.current];
   }
@@ -113,15 +124,16 @@ export class Match {
     return this.world.balls.filter((b) => b.id && b.state === ACTIVE).map((b) => b.id);
   }
   rules(): RulesState {
-    return { current: this.current, groups: this.groups, breakShot: this.breakShot, onTable: this.onTable, calledPocket: this.calledPocket };
+    return { current: this.current, groups: this.groups, breakShot: this.breakShot, onTable: this.onTable, calledPocket: this.calledPocket, scores: this.score };
   }
   /** Balls that can legally be struck first right now. */
   get targets(): number[] {
-    if (this.practice || this.breakShot) return this.onTable;
+    if (this.practice || this.breakShot || this.game === 'pyramid') return this.onTable;
     return legalTargets(this.rules());
   }
   get shootingEight() {
-    return !this.practice && !this.breakShot && onEight(this.rules());
+    if (this.practice || this.breakShot || this.game === 'pyramid' || this.game === 'free') return false;
+    return onEight(this.rules());
   }
   get needsCall() {
     return this.config.callEight && this.shootingEight && this.calledPocket === null;
@@ -135,6 +147,8 @@ export class Match {
     this.token++;
     this.groups = [null, null];
     this.tally = [0, 1].map(() => ({ shots: 0, pots: 0, fouls: 0, run: 0, bestRun: 0 }));
+    this.score = [0, 0];
+    this.racks = 0;
     this.winner = null;
     this.comeback = [false, false];
     this.seconds = 0;
@@ -146,7 +160,7 @@ export class Match {
   rack(open = false) {
     this.token++;
     if (open) scatterBalls(this.world, this.rng);
-    else rackBalls(this.world, this.rng);
+    else rackFor(this.game, this.world, this.rng);
     this.world.events.length = 0;
     this.cursor = 0;
     this.before = null;
@@ -309,6 +323,7 @@ export class Match {
       breakShot: this.breakShot,
       ballInHand: this.ballInHand,
       difficulty: this.player.ai!,
+      game: this.game,
       seed: Math.floor(this.rng() * 2 ** 31),
       budgetMs: 2600,
     });
@@ -447,7 +462,10 @@ export class Match {
       if (scratch) this.hooks.message('Scratch', 'Place the cue ball anywhere', 'foul');
       this.breakShot = false;
       if (!this.onTable.length) {
-        this.hooks.message('Table cleared', 'Racking up again', 'good');
+        if (this.game === 'free') {
+          this.racks++;
+          this.hooks.message('Rack cleared', `${this.racks} banked so far — setting up the next one`, 'good');
+        } else this.hooks.message('Table cleared', 'Racking up again', 'good');
         this.rack();
         return;
       }
@@ -455,8 +473,9 @@ export class Match {
       return;
     }
 
-    const o = judge(state, shot);
-    const mine = (id: number) => id > 0 && (id === 8 ? o.winner === me : o.groups[me] ? groupOf(id) === o.groups[me] : true);
+    const o = judgeFor(this.game, state, shot);
+    // In Combo Pyramid every object ball counts for whoever is at the table.
+    const mine = (id: number) => id > 0 && (this.game === 'pyramid' || (id === 8 ? o.winner === me : o.groups[me] ? groupOf(id) === o.groups[me] : true));
     const potted = shot.pocketed.filter((p) => mine(p.ball)).length;
     const legal = potted > 0 && !o.foul;
     if (!state.breakShot) tally.shots++;
@@ -467,6 +486,14 @@ export class Match {
       tally.bestRun = Math.max(tally.bestRun, tally.run);
     }
     if (me === 0) recordShot({ mode: this.config.mode, potted: legal ? potted : 0, foul: !!o.foul, bank: false, combo: false, spin: false, onBreak: state.breakShot, run: tally.run, ...(legal ? trickInfo(events, shot.firstHit, mine, spun) : {}) });
+
+    // Re-spotted balls return before anyone reads the table: blackball colours
+    // potted during a legal visit, and anything that dropped on a pyramid foul.
+    if (o.respot?.length) {
+      for (const id of o.respot) spotBall(this.world, id);
+      if (!o.foul) this.hooks.message('Colour re-spotted', 'A ball that is not yours goes back on its spot', 'info');
+    }
+    if (o.scored) this.score[me] += o.scored;
 
     this.groups = o.groups;
     for (const p of [0, 1] as const) {
@@ -489,8 +516,8 @@ export class Match {
     }
     if (o.spotEight) spotBall(this.world, 8);
     if (o.foul) this.hooks.message(`Foul: ${FOUL_TEXT[o.foul].toLowerCase()}`, `${names[o.next]} has ball in hand`, 'foul');
-    else if (o.groupsJustSet) this.hooks.message(`${names[me]} ${me === 0 && this.config.mode !== 'local' ? 'plays' : 'is on'} ${o.groups[me]}`, `${names[1 - me]} has ${o.groups[1 - me]}`, 'good');
-    else if (o.spotEight) this.hooks.message('8-ball on the break', 'It goes back on its spot and play continues', 'info');
+    else if (o.groupsJustSet) this.hooks.message(`${names[me]} ${me === 0 && this.config.mode !== 'local' ? 'plays' : 'is on'} ${colourName(this.game, o.groups[me])}`, `${names[1 - me]} has ${colourName(this.game, o.groups[1 - me])}`, 'good');
+    else if (o.spotEight) this.hooks.message(this.game === 'blackball' ? 'Black on the break' : '8-ball on the break', 'It goes back on its spot and play continues', 'info');
     if (o.next !== me) tally.run = 0;
     this.current = o.next;
     this.breakShot = false;

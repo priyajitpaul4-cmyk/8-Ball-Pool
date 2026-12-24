@@ -170,6 +170,7 @@ export function recordShot(r: ShotRecord) {
 
 export interface MatchRecord {
   mode: Mode;
+  game?: import('../game/modes').GameKind;
   won: boolean;
   opponent: string;
   avatar: number;
@@ -225,7 +226,7 @@ export function recordMatch(r: MatchRecord) {
   if (r.reason !== 'forfeit') bump('matches');
   profile.coins += coins;
   profile.xp += xp;
-  profile.history.unshift({ at: Date.now(), mode: r.mode, opponent: r.opponent, avatar: r.avatar, difficulty: r.difficulty, won: r.won, reason: r.reason, shots: r.shots, pots: r.pots, bestRun: r.bestRun, seconds: Math.round(r.seconds) });
+  profile.history.unshift({ at: Date.now(), mode: r.mode, game: r.game, opponent: r.opponent, avatar: r.avatar, difficulty: r.difficulty, won: r.won, reason: r.reason, shots: r.shots, pots: r.pots, bestRun: r.bestRun, seconds: Math.round(r.seconds) });
   profile.history.length = Math.min(profile.history.length, 60);
   const after = levelOf(profile.xp).level;
   if (after > before) notices.push({ kind: 'level', title: `Level ${after}`, text: 'New equipment may be available.' });
