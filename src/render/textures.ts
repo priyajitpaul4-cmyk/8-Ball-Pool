@@ -89,10 +89,10 @@ export function ballTexture(id: number, skin: BallSkin, size = 1024) {
   const [c, g] = canvas(W, H);
   const k = W / 1024;
   if (id === 0) {
-    g.fillStyle = skin.cue;
+    g.fillStyle = skin.plain?.[0] ?? skin.cue;
     g.fillRect(0, 0, W, H);
     // Six spots make cue-ball spin readable, as on a training ball.
-    g.fillStyle = '#c4322b';
+    g.fillStyle = skin.plain && skin.plain[0] !== skin.cue ? '#7a2a12' : '#c4322b';
     for (const u of [0, 0.25, 0.5, 0.75, 1]) {
       g.beginPath();
       g.arc(u * W, H / 2, 17 * k, 0, 7);
@@ -102,8 +102,8 @@ export function ballTexture(id: number, skin: BallSkin, size = 1024) {
     g.fillRect(0, H - 17 * k, W, 17 * k);
     return texture(c);
   }
-  const stripe = id > 8;
-  const color = skin.colors[(stripe ? id - 8 : id) - 1];
+  const stripe = id > 8 && !skin.plain;
+  const color = skin.plain?.[id] ?? skin.colors[(stripe ? id - 8 : id) - 1];
   g.fillStyle = stripe ? (skin.stripeBase ?? skin.white) : color;
   g.fillRect(0, 0, W, H);
   if (stripe) {
@@ -116,6 +116,7 @@ export function ballTexture(id: number, skin: BallSkin, size = 1024) {
       g.fillRect(0, H / 2 + band, W, 5 * k);
     }
   }
+  if (skin.numbered && !skin.numbered(id)) return texture(c);
   const r = 74 * k;
   for (const u of [0.25, 0.75]) {
     g.beginPath();

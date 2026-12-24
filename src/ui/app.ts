@@ -1,5 +1,6 @@
 import { audio } from '../audio/audio';
 import { Match, type MatchConfig } from '../game/match';
+import type { GameId } from '../game/variants';
 import { advance, ROUNDS } from '../game/tournament';
 import { Stage } from '../render/stage';
 import type { ItemKind } from '../store/catalog';
@@ -7,7 +8,7 @@ import { awardTitle, notices, recordMatch } from '../store/progress';
 import { profile, save, type Action } from '../store/store';
 import { ball, button, coins, h, icon, modal } from './dom';
 import { bindTable, cycleCamera, Hud } from './hud';
-import { helpModal, quickMatch, render, settingsBody, type Route, type Shell } from './screens';
+import { backOf, helpModal, quickMatch, render, settingsBody, type Route, type Shell } from './screens';
 
 interface InstallEvent extends Event {
   prompt(): Promise<void>;
@@ -18,6 +19,10 @@ const REASON: Record<string, [won: string, lost: string]> = {
   'eight-early': ['8-ball potted too early', '8-ball potted too early'],
   'eight-foul': ['Foul on the 8-ball', 'Foul on the 8-ball'],
   'eight-wrong-pocket': ['8-ball in the wrong pocket', '8-ball in the wrong pocket'],
+  'black-potted': ['Black potted', 'Black potted'],
+  'black-early': ['Black potted too early', 'Black potted too early'],
+  'black-foul': ['Foul on the black', 'Foul on the black'],
+  'first-to-eight': ['First to eight points', 'First to eight points'],
   forfeit: ['Match conceded', 'Match conceded'],
 };
 
@@ -73,7 +78,11 @@ export class App implements Shell {
         if (this.overlayEl) this.resume();
         else this.pause();
       } else if (this.match) this.leave();
-      else if (this.route !== 'home') this.go('home');
+      else if (this.route !== 'home') {
+        const to = backOf(this.route);
+        if (to !== 'home') history.pushState({ depth: 1 }, '');
+        this.go(to);
+      }
     });
     requestAnimationFrame((t) => this.frame(t));
   }
@@ -165,8 +174,8 @@ export class App implements Shell {
       /* Not supported here: the layout works in any window and orientation. */
     }
   }
-  help() {
-    this.overlay(helpModal(() => this.overlay(null)));
+  help(game: GameId = 'eight') {
+    this.overlay(helpModal(() => this.overlay(null), game));
   }
 
   /* ---------- match ---------- */
@@ -180,7 +189,6 @@ export class App implements Shell {
     this.screenEl = null;
     this.hud?.el.remove();
     this.hud = null;
-    this.stage.setSkins(profile.equipped);
     this.stage.reset();
     const buzz = (ms: number) => s.vibration && navigator.vibrate?.(ms);
     const m: Match = new Match(c, {
@@ -205,14 +213,17 @@ export class App implements Shell {
       over: (w, reason) => this.finish(w, reason),
     });
     this.match = m;
+    this.stage.setSkins(profile.equipped, m.set);
     this.paused = false;
     this.stage.mode = 'game';
     this.buildHud();
-    if (!profile.seenHelp) {
+    const variant = m.game === 'pyramid' || m.game === 'blackball';
+    if (!profile.seenHelp || (variant && !profile.seenGames.includes(m.game))) {
       profile.seenHelp = true;
+      if (variant) profile.seenGames.push(m.game);
       save();
       this.paused = true;
-      this.overlay(helpModal(() => this.resume()));
+      this.overlay(helpModal(() => this.resume(), m.game));
     }
   }
   private buildHud() {
@@ -221,6 +232,9 @@ export class App implements Shell {
       pause: () => this.pause(),
       camera: () => this.changeView(),
       shoot: () => this.match?.shoot(),
+      layout: () => {
+        if (this.hud) this.stage.insets = this.hud.insets();
+      },
     });
     if (old) old.el.replaceWith(this.hud.el);
     else this.ui.prepend(this.hud.el);
@@ -259,7 +273,7 @@ export class App implements Shell {
       // A tournament tie is played once; it cannot be replayed until it goes your way.
       m.config.mode === 'tournament' ? null : button(m.practice ? 'New rack' : 'Restart match', restart),
       button('Settings', () => this.overlay(modal('Settings', h('div', { class: 'in-game-settings' }, settingsBody(this, true)), [button('Done', () => this.resume(), 'primary')], () => this.resume()))),
-      button('How to play', () => this.overlay(helpModal(() => this.resume()))),
+      button('How to play', () => this.overlay(helpModal(() => this.resume(), m.game))),
       button(versus ? 'Concede' : 'Leave table', quit, 'danger'),
     ), [], () => this.resume()));
   }
@@ -286,7 +300,7 @@ export class App implements Shell {
     const [a, b] = m.tally;
     const opp = m.config.players[1];
     return recordMatch({
-      mode: m.config.mode, won: winner === 0, opponent: opp.name, avatar: opp.avatar, difficulty: opp.ai, reason,
+      mode: m.config.mode, game: m.game, won: winner === 0, opponent: opp.name, avatar: opp.avatar, difficulty: opp.ai, reason,
       shots: a.shots, pots: a.pots, bestRun: a.bestRun, fouls: a.fouls, seconds: m.seconds,
       runout: winner === 0 && m.breaker === 0 && b.shots === 0 && a.shots > 0 && a.shots === a.pots,
       comeback: winner === 0 && m.comeback[0],
@@ -316,7 +330,7 @@ export class App implements Shell {
       actions.push(button('See the bracket', () => this.leave(), 'primary'));
     } else {
       actions.push(
-        mode === 'quick' ? button('Next match', () => this.start(quickMatch()), 'primary') : button('Rematch', () => {
+        mode === 'quick' ? button('Next match', () => this.start(quickMatch(m.game)), 'primary') : button('Rematch', () => {
           m.restart();
           this.overlay(null);
           this.hud?.refresh();
@@ -332,7 +346,7 @@ export class App implements Shell {
     const body = h('div', { class: 'result' },
       h('p', { class: 'lead' }, `${REASON[reason]?.[won ? 0 : 1] ?? ''}${extra ? `. ${extra}` : ''}`),
       h('div', { class: 'vs' }, players.map((p, i) => h('div', { class: i === winner ? 'winner' : '' }, ball(p.avatar, 'big'), h('b', {}, p.name), i === winner ? h('span', { class: 'win-tag' }, icon('trophy'), 'Winner') : null))),
-      h('table', { class: 'compare' }, h('tbody', {}, line('Shots potted', pct(0), pct(1)), line('Best run', m.tally[0].bestRun, m.tally[1].bestRun), line('Fouls', m.tally[0].fouls, m.tally[1].fouls))),
+      h('table', { class: 'compare' }, h('tbody', {}, m.game === 'pyramid' ? line('Points', m.scores[0], m.scores[1]) : null, line('Shots potted', pct(0), pct(1)), line('Best run', m.tally[0].bestRun, m.tally[1].bestRun), line('Fouls', m.tally[0].fouls, m.tally[1].fouls))),
       h('p', { class: 'reward' }, h('span', {}, `Match time ${mins}`), prize ? h('span', {}, '+', coins(prize)) : null, pay.xp ? h('span', {}, `+${pay.xp} experience`) : null),
     );
     // Let the last ball drop before covering the table.
@@ -345,7 +359,7 @@ export class App implements Shell {
   private keydown(e: KeyboardEvent) {
     const k = profile.settings.keys;
     if (!this.match || !this.hud) {
-      if (e.key === 'Escape' && !this.overlayEl && this.route !== 'home') this.go('home');
+      if (e.key === 'Escape' && !this.overlayEl && this.route !== 'home') this.go(backOf(this.route));
       return;
     }
     if (this.overlayEl || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -357,7 +371,8 @@ export class App implements Shell {
       const m = this.match;
       const { side, top } = m.aim;
       if (action === 'shoot') {
-        if (m.humanTurn && m.aim.power < 0.02) this.hud.message('Set the power first', 'Use the slider or the power keys', 'info');
+        if (m.taking) m.takeBall(m.aimedBall);
+        else if (m.humanTurn && m.aim.power < 0.02) this.hud.message('Set the power first', 'Use the slider or the power keys', 'info');
         else m.shoot();
       } else if (action === 'camera') this.changeView();
       else if (action === 'pause') this.pause();

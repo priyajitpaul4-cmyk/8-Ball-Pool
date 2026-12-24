@@ -5,7 +5,8 @@ import { BALL_R as R, HALF_L, HALF_W, POCKETS } from '../physics/table';
 import { ACTIVE, World } from '../physics/world';
 import { rackBalls } from '../physics/rack';
 import { makeRng } from '../physics/rng';
-import { findItem, type BallSkin, type CueSkin, type ItemKind, type TableSkin } from '../store/catalog';
+import { baulkOf } from '../game/variants';
+import { findItem, skinFor, type BallSkin, type CueSkin, type ItemKind, type TableSkin } from '../store/catalog';
 import type { CameraMode, Settings } from '../store/store';
 import { Guide3D } from './guide';
 import { Balls3D, buildEnvironment, buildRoom, Cue3D } from './props';
@@ -52,6 +53,7 @@ export class Stage {
   private time = 0;
   private demo = new World();
   private skins: Record<ItemKind, string> = { table: '', cue: '', balls: '' };
+  private ballSet: Match['set'] = 'eight';
   private quality: Quality = 'high';
   private autoQuality = true;
   private fpsAcc = 0;
@@ -95,11 +97,13 @@ export class Stage {
 
   /* ---------- configuration ---------- */
 
-  setSkins(ids: Record<ItemKind, string>) {
+  setSkins(ids: Record<ItemKind, string>, set: Match['set'] = 'eight') {
     if (ids.table !== this.skins.table) this.table.setSkin(findItem('table', ids.table) as TableSkin);
     if (ids.cue !== this.skins.cue) this.cue.setSkin(findItem('cue', ids.cue) as CueSkin);
-    if (ids.balls !== this.skins.balls) this.balls.setSkin(findItem('balls', ids.balls) as BallSkin, this.quality === 'low' ? 512 : 1024);
+    if (ids.balls !== this.skins.balls || set !== this.ballSet) this.balls.setSkin(skinFor(set, findItem('balls', ids.balls) as BallSkin), this.quality === 'low' ? 512 : 1024);
     this.skins = { ...ids };
+    this.ballSet = set;
+    this.table.showLine(set === 'eight' ? null : baulkOf(set));
   }
 
   setQuality(q: Settings['quality']) {
@@ -300,7 +304,7 @@ export class Stage {
 
   private drawMatch(m: Match, dt: number, s: Settings) {
     const aiming = m.phase === 'aim' || m.phase === 'think' || m.phase === 'ai' || m.phase === 'strike';
-    const lit = s.highlight && m.humanTurn && !m.breakShot && !m.practice ? m.targets : [];
+    const lit = m.humanTurn && m.taking ? m.onTable : s.highlight && m.humanTurn && !m.breakShot && !m.practice ? m.targets : [];
     this.balls.sync(m.world, lit, dt);
     this.table.showCalls(m.calledPocket !== null ? m.calledPocket : m.humanTurn && m.needsCall ? 'choose' : 'none', this.time);
 

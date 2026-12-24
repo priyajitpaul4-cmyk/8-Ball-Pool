@@ -38,6 +38,10 @@ export interface BallSkin extends Item {
   ink: string;
   ring?: string;
   stripeBase?: string;
+  /** One colour per ball, cue ball first, with no stripes. Used by the blackball and pyramid sets. */
+  plain?: string[];
+  /** Which plain balls carry a number. */
+  numbered?: (id: number) => boolean;
 }
 
 export const TABLES: TableSkin[] = [
@@ -66,6 +70,14 @@ export const BALLSETS: BallSkin[] = [
   { id: 'eclipse', name: 'Eclipse', blurb: 'Black stripes, inverted numbers', colors: ['#f2b61f', '#2f7be0', '#e2413a', '#8a57d1', '#f0792a', '#22a569', '#b0353f', '#050505'], white: '#17191c', cue: '#f4f1e8', disc: '#17191c', ink: '#f4f1e8', stripeBase: '#17191c', coins: 1000, level: 5 },
   { id: 'centurion', name: 'Centurion', blurb: 'Pot 100 balls to unlock', colors: ['#e3b341', '#2b5d8f', '#b23a48', '#6b4a8c', '#cf7a30', '#2f7f5f', '#7d2e3a', '#141414'], white: '#f7edd2', cue: '#fbf3dc', disc: '#141414', ink: '#e8c063', ring: '#e8c063', achievement: 'pot100' },
 ];
+
+const seven = (c: string) => Array<string>(7).fill(c);
+/** The other games have their own colours, tinted to match the finish of the player's equipped set. */
+export function skinFor(set: 'eight' | 'pyramid' | 'blackball', s: BallSkin): BallSkin {
+  if (set === 'blackball') return { ...s, plain: [s.cue, ...seven('#c61f22'), '#101010', ...seven('#f2b90c')], numbered: (id) => id === 8, disc: '#f8f4e8', ink: '#141414', ring: undefined };
+  if (set === 'pyramid') return { ...s, plain: ['#e2a313', ...Array<string>(15).fill('#f1e8d0')], numbered: (id) => id > 0, disc: '#f1e8d0', ink: '#4a3b28', ring: undefined };
+  return s;
+}
 
 export const CATALOG = { table: TABLES, cue: CUES, balls: BALLSETS } as const;
 export const findItem = (kind: ItemKind, id: string) => (CATALOG[kind] as readonly (TableSkin | CueSkin | BallSkin)[]).find((i) => i.id === id) ?? CATALOG[kind][0];
