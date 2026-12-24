@@ -1,12 +1,13 @@
-import type { AiShot, Difficulty } from '../ai/ai';
+import { hasPot, pickRemoval, type AiShot, type Difficulty } from '../ai/ai';
 import { requestShot } from '../ai/client';
 import { makeRng, type Rng } from '../physics/rng';
-import { rackBalls, scatterBalls, spotBall } from '../physics/rack';
+import { spotBall } from '../physics/rack';
 import { BALL_R, FOOT_X, HALF_L, HALF_W, HEAD_X, POCKETS } from '../physics/table';
-import { ACTIVE, MAX_SPEED, MAX_SPIN, STEP, World, type PhysicsEvent } from '../physics/world';
+import { ACTIVE, OUT, MAX_SPEED, MAX_SPIN, STEP, World, type PhysicsEvent } from '../physics/world';
 import { recordShot } from '../store/progress';
 import type { Mode } from '../store/store';
-import { groupOf, judge, legalTargets, onEight, summarise, type FoulReason, type Group, type Outcome, type RulesState } from './rules';
+import { baulkOf, GROUP_NAME, isSnookered, judgeFor, PYRAMID_TARGET, rackFor, targetsFor, type GameId, type Layout } from './variants';
+import { groupOf, legalTargets, onEight, summarise, type FoulReason, type Group, type Outcome, type RulesState } from './rules';
 
 export interface PlayerInfo {
   name: string;
@@ -16,6 +17,10 @@ export interface PlayerInfo {
 
 export interface MatchConfig {
   mode: Mode;
+  /** Which rules and balls are used. 8-ball when omitted. */
+  game?: GameId;
+  /** Free Play: the balls on the table and how they start. */
+  layout?: Layout;
   players: PlayerInfo[];
   callEight: boolean;
   shotClock: number;
@@ -46,7 +51,13 @@ const FOUL_TEXT: Record<FoulReason, string> = {
   'wrong-ball': 'Wrong ball hit first',
   'no-rail': 'No ball reached a cushion',
   time: 'Shot clock ran out',
+  'opponent-only': "Only the opponent's ball potted",
+  'weak-break': 'Break too soft',
+  house: 'Ball behind the line hit first',
+  soft: 'Shot too soft',
 };
+/** Pyramid: what the player may do after taking a penalty ball. */
+export type Choice = 'play' | 'pass' | 'rerack';
 const STRIKE_TIME = 0.075;
 
 /** Shot speed for a power setting. The curve gives fine control at the soft end. */
@@ -56,6 +67,7 @@ const powerOf = (speed: number, breakShot: boolean) => Math.pow(Math.max(0, (spe
 interface Snapshot {
   world: World;
   hand: boolean;
+  breakShot: boolean;
 }
 
 export class Match {
@@ -71,6 +83,14 @@ export class Match {
   breaker: 0 | 1 = 0;
   winner: 0 | 1 | null = null;
   comeback: [boolean, boolean] = [false, false];
+  /** Pyramid points. */
+  scores: [number, number] = [0, 0];
+  /** Blackball: any ball may be hit first on this shot. */
+  freeShot = false;
+  /** Pyramid: the current player must lift an object ball off the table before anything else. */
+  taking = false;
+  /** Pyramid: the options open to the current player after an opponent's foul. */
+  choices: Choice[] = [];
   clock = 0;
   seconds = 0;
   /** 0..1 progress of the cue through the ball, for rendering the stroke. */
@@ -86,6 +106,9 @@ export class Match {
   private token = 0;
   private strikeSpeed = 0;
   private before: Snapshot | null = null;
+  private pending: Choice[] = [];
+  /** Blackball: where the cue ball lay when it came into hand. It may be left there. */
+  private lie: { x: number; y: number } | null = null;
   private stateBefore!: RulesState;
   private plan: { shot: AiShot; t: number; fromAngle: number; from: { x: number; y: number } } | null = null;
 
@@ -100,6 +123,14 @@ export class Match {
     this.rack();
   }
 
+  get game(): GameId {
+    return this.config.game ?? 'eight';
+  }
+  /** The ball set on the table. */
+  get set(): 'eight' | 'pyramid' | 'blackball' {
+    const l = this.game === 'free' ? (this.config.layout ?? 'eight') : this.game;
+    return l === 'pyramid' || l === 'blackball' ? l : 'eight';
+  }
   get practice() {
     return this.config.mode === 'practice';
   }
@@ -113,18 +144,42 @@ export class Match {
     return this.world.balls.filter((b) => b.id && b.state === ACTIVE).map((b) => b.id);
   }
   rules(): RulesState {
-    return { current: this.current, groups: this.groups, breakShot: this.breakShot, onTable: this.onTable, calledPocket: this.calledPocket };
+    const s: RulesState = { current: this.current, groups: this.groups, breakShot: this.breakShot, onTable: this.onTable, calledPocket: this.calledPocket };
+    if (this.game === 'blackball') s.freeShot = this.freeShot;
+    if (this.game === 'pyramid') {
+      s.scores = [...this.scores];
+      if (this.ballInHand && this.zone[1] < 0) s.house = s.onTable.filter((b) => this.world.balls[b].x <= HEAD_X);
+    }
+    return s;
+  }
+  /** Limits on x for a cue ball in hand. */
+  get zone(): [number, number] {
+    const m = BALL_R + 0.001;
+    const g = this.practice ? this.set : this.game;
+    if (this.breakShot || (!this.practice && g !== 'eight')) {
+      // Pyramid: with every ball behind the line, the far end becomes the house.
+      if (g === 'pyramid' && !this.breakShot && this.onTable.every((b) => this.world.balls[b].x <= HEAD_X)) return [FOOT_X + 0.002, HALF_L - m];
+      return [-HALF_L + m, g === 'eight' ? HEAD_X : baulkOf(g as GameId) - 0.002];
+    }
+    return [-HALF_L + m, HALF_L - m];
   }
   /** Balls that can legally be struck first right now. */
   get targets(): number[] {
     if (this.practice || this.breakShot) return this.onTable;
-    return legalTargets(this.rules());
+    return targetsFor(this.game, this.rules());
   }
   get shootingEight() {
-    return !this.practice && !this.breakShot && onEight(this.rules());
+    return !this.practice && this.game !== 'pyramid' && !this.breakShot && onEight(this.rules());
+  }
+  /** Blackball: the cue ball may be played from where it lies. */
+  get canLeave() {
+    return this.lie !== null;
   }
   get needsCall() {
-    return this.config.callEight && this.shootingEight && this.calledPocket === null;
+    return this.callsEight && this.shootingEight && this.calledPocket === null;
+  }
+  get callsEight() {
+    return this.config.callEight && this.game === 'eight';
   }
   get canUndo() {
     return this.practice && this.before !== null && this.phase === 'aim';
@@ -137,6 +192,7 @@ export class Match {
     this.tally = [0, 1].map(() => ({ shots: 0, pots: 0, fouls: 0, run: 0, bestRun: 0 }));
     this.winner = null;
     this.comeback = [false, false];
+    this.scores = [0, 0];
     this.seconds = 0;
     this.before = null;
     if (this.config.players.length > 1) this.breaker = (1 - this.breaker) as 0 | 1;
@@ -145,8 +201,9 @@ export class Match {
 
   rack(open = false) {
     this.token++;
-    if (open) scatterBalls(this.world, this.rng);
-    else rackBalls(this.world, this.rng);
+    const layout = this.game === 'free' ? (this.config.layout ?? 'eight') : this.game;
+    if (layout === 'scatter') open = true;
+    rackFor(open ? 'scatter' : layout, this.world, this.rng);
     this.world.events.length = 0;
     this.cursor = 0;
     this.before = null;
@@ -155,15 +212,22 @@ export class Match {
     this.beginTurn(true);
   }
 
-  private beginTurn(hand: boolean) {
+  private beginTurn(hand: boolean, o: { free?: boolean; take?: boolean; pending?: Choice[]; choices?: Choice[] } = {}) {
     this.ballInHand = hand;
+    this.freeShot = !!o.free;
+    this.taking = !!o.take;
+    this.pending = o.pending ?? [];
+    this.choices = o.choices ?? [];
     this.calledPocket = null;
+    this.arranging = false;
     this.aim.power = 0;
     this.aim.side = 0;
     this.aim.top = 0;
     this.clock = this.config.shotClock;
     this.plan = null;
-    if (this.world.balls[0].state !== ACTIVE) this.placeAnywhere();
+    const cue = this.world.balls[0];
+    this.lie = hand && this.game === 'blackball' && !this.breakShot && cue.state === ACTIVE ? { x: cue.x, y: cue.y } : null;
+    if (cue.state !== ACTIVE || (hand && this.game === 'pyramid' && (cue.x < this.zone[0] || cue.x > this.zone[1]))) this.placeAnywhere();
     if (hand) this.world.balls[0].q = [0, 0, 0, 1];
     this.aimAtNearest();
     this.phase = 'aim';
@@ -174,11 +238,13 @@ export class Match {
 
   private placeAnywhere() {
     const w = this.world;
+    const [x0, x1] = this.zone;
+    const home = this.game === 'eight' || this.practice ? HEAD_X : x0 > 0 ? (x0 + x1) / 2 : x1 - 0.06;
     for (let r = 0; r < 1.4; r += 0.02)
       for (let k = 0; k < 24; k++) {
-        const x = HEAD_X + Math.cos((k / 24) * 2 * Math.PI) * r;
+        const x = home + Math.cos((k / 24) * 2 * Math.PI) * r;
         const y = Math.sin((k / 24) * 2 * Math.PI) * r;
-        if (w.isFree(x, y, 0, 0.002)) return w.place(0, x, y);
+        if (x >= x0 && x <= x1 && w.isFree(x, y, 0, 0.002)) return w.place(0, x, y);
       }
   }
 
@@ -220,21 +286,69 @@ export class Match {
     this.version++;
     this.hooks.state();
   }
+  /** The object ball closest to the line of aim, for choosing one without a pointer. */
+  get aimedBall() {
+    const c = this.world.balls[0];
+    const off = (id: number) => Math.cos(Math.atan2(this.world.balls[id].y - c.y, this.world.balls[id].x - c.x) - this.aim.angle);
+    return this.onTable.reduce((a, b) => (off(b) > off(a) ? b : a));
+  }
   callPocket(id: number) {
     if (!this.humanTurn || !this.shootingEight) return;
     this.calledPocket = id;
     this.hooks.state();
   }
+  /** Pyramid: lift an object ball off the table for a point. */
+  takeBall(id: number) {
+    if (this.humanTurn) this.take(id);
+  }
+  private take(id: number) {
+    if (!this.taking || !id || this.world.balls[id].state !== ACTIVE) return;
+    this.world.balls[id].state = OUT;
+    this.scores[this.current]++;
+    this.version++;
+    if (this.scores[this.current] >= PYRAMID_TARGET) return this.end(this.current, 'first-to-eight');
+    this.beginTurn(this.ballInHand, { choices: this.pending });
+  }
+  /** Pyramid: play on, make the opponent play again, or (after a bad break) take the break. */
+  choose(c: Choice) {
+    if (this.humanTurn) this.decide(c);
+  }
+  private decide(c: Choice) {
+    if (!this.choices.includes(c)) return;
+    if (c === 'rerack') {
+      this.breaker = this.current;
+      return this.rack();
+    }
+    if (c === 'pass') {
+      this.hooks.message(`${this.config.players[1 - this.current].name} plays again`, `${this.player.name} passed the shot back`, 'info');
+      this.current = (1 - this.current) as 0 | 1;
+    }
+    this.beginTurn(this.ballInHand);
+  }
   /** Drag the cue ball while it is in hand. Slides along obstacles instead of refusing to move. */
   moveCueBall(x: number, y: number) {
-    if (!this.humanTurn || !this.ballInHand) return false;
+    return this.moveBall(0, x, y);
+  }
+  /** In Free Play every ball can be arranged this way; otherwise only the cue ball. */
+  canMove(id: number) {
+    return this.humanTurn && this.ballInHand && !this.choices.length && (id === 0 || (this.game === 'free' && this.arranging));
+  }
+  moveBall(id: number, x: number, y: number) {
+    if (!this.canMove(id)) return false;
     const m = BALL_R + 0.001;
-    const maxX = this.breakShot ? HEAD_X : HALF_L - m;
-    x = Math.max(-HALF_L + m, Math.min(maxX, x));
+    const [minX, maxX] = id ? [-HALF_L + m, HALF_L - m] : this.zone;
+    // Blackball: the cue ball can be put back where it lay.
+    if (this.lie && Math.hypot(x - this.lie.x, y - this.lie.y) < 0.06) {
+      this.world.balls[0].x = this.lie.x;
+      this.world.balls[0].y = this.lie.y;
+      this.version++;
+      return true;
+    }
+    x = Math.max(minX, Math.min(maxX, x));
     y = Math.max(-HALF_W + m, Math.min(HALF_W - m, y));
-    for (let i = 0; i < 12 && !this.world.isFree(x, y); i++) {
+    for (let i = 0; i < 12 && !this.world.isFree(x, y, id); i++) {
       for (const b of this.world.balls) {
-        if (!b.id || b.state !== ACTIVE) continue;
+        if (b.id === id || b.state !== ACTIVE) continue;
         const dx = x - b.x;
         const dy = y - b.y;
         const d = Math.hypot(dx, dy) || 1e-6;
@@ -243,27 +357,34 @@ export class Match {
           y = b.y + (dy / d) * (2 * BALL_R + 0.0016);
         }
       }
-      x = Math.max(-HALF_L + m, Math.min(maxX, x));
+      x = Math.max(minX, Math.min(maxX, x));
       y = Math.max(-HALF_W + m, Math.min(HALF_W - m, y));
     }
-    if (!this.world.isFree(x, y)) return false;
-    const c = this.world.balls[0];
+    if (!this.world.isFree(x, y, id)) return false;
+    const c = this.world.balls[id];
     c.x = x;
     c.y = y;
     if (this.breakShot) this.aimAtNearest();
     this.version++;
     return true;
   }
+  /** Free Play: every ball can be dragged until the next shot. */
+  arranging = false;
   /** Practice only: pick the cue ball up at any time. */
   takeInHand() {
     if (!this.practice || !this.humanTurn) return;
     this.ballInHand = true;
+    if (this.game === 'free') {
+      // Once balls have been arranged this is no longer a break.
+      this.arranging = true;
+      this.breakShot = false;
+    }
     this.hooks.state();
   }
   undo() {
     if (!this.canUndo || !this.before) return;
     this.world.copyFrom(this.before.world);
-    this.breakShot = this.onTable.length === 15 && this.before.hand;
+    this.breakShot = this.before.breakShot;
     const hand = this.before.hand;
     this.before = null;
     this.cursor = 0;
@@ -273,6 +394,12 @@ export class Match {
   /** Release the cue at the current power. Returns false if the shot is not allowed yet. */
   shoot() {
     if (!this.humanTurn || this.aim.power < 0.02) return false;
+    if (this.taking || this.choices.length) {
+      this.aim.power = 0;
+      if (this.taking) this.hooks.message('Take a ball first', 'Tap any object ball to lift it off for a point', 'info');
+      else this.hooks.message('Choose first', 'Play the shot yourself or pass it back', 'info');
+      return false;
+    }
     if (this.needsCall) {
       this.aim.power = 0;
       this.hooks.message('Call your pocket', 'Tap the pocket you will play the 8-ball into', 'info');
@@ -284,8 +411,9 @@ export class Match {
 
   private launch(speed: number) {
     this.stateBefore = this.rules();
+    if (this.game === 'blackball' && !this.breakShot) this.stateBefore.snookered = isSnookered(this.world, this.targets);
     const world = new World().copyFrom(this.world);
-    this.before = { world, hand: this.ballInHand };
+    this.before = { world, hand: this.ballInHand, breakShot: this.breakShot };
     this.strikeSpeed = speed;
     this.pullAtStrike = this.aim.power;
     this.phase = 'strike';
@@ -300,10 +428,18 @@ export class Match {
     this.phase = 'think';
     const token = this.token;
     const started = performance.now();
+    const balls = () => this.world.balls.filter((b) => b.state === ACTIVE).map((b) => ({ id: b.id, x: b.x, y: b.y }));
+    if (this.taking || this.choices.length) {
+      await new Promise((r) => setTimeout(r, 900));
+      if (token !== this.token || this.phase !== 'think') return;
+      if (this.taking) return this.take(pickRemoval(balls()));
+      const smart = this.player.ai === 'hard' || this.player.ai === 'expert';
+      return this.decide(smart && !this.ballInHand && !hasPot(balls(), this.targets) ? 'pass' : 'play');
+    }
     const targets = this.targets;
     const g = this.groups[this.current];
     const shot = await requestShot({
-      balls: this.world.balls.filter((b) => b.state === ACTIVE && !(this.ballInHand && !b.id)).map((b) => ({ id: b.id, x: b.x, y: b.y })),
+      balls: balls().filter((b) => b.id || !this.ballInHand),
       targets,
       opponent: g ? this.onTable.filter((b) => b !== 8 && groupOf(b) !== g) : [],
       breakShot: this.breakShot,
@@ -311,6 +447,7 @@ export class Match {
       difficulty: this.player.ai!,
       seed: Math.floor(this.rng() * 2 ** 31),
       budgetMs: 2600,
+      ...this.variantRequest(),
     });
     const wait = 500 - (performance.now() - started);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -318,10 +455,18 @@ export class Match {
     const c = this.world.balls[0];
     this.plan = { shot, t: 0, fromAngle: this.aim.angle, from: { x: c.x, y: c.y } };
     this.phase = 'ai';
-    if (this.shootingEight && this.config.callEight) {
+    if (this.shootingEight && this.callsEight) {
       this.calledPocket = shot.pocket ?? this.nearestPocket(shot.angle);
       this.hooks.state();
     }
+  }
+
+  /** What the computer needs to know beyond the 8-ball basics. */
+  private variantRequest() {
+    if (this.game === 'eight') return {};
+    const pots = this.game === 'pyramid' ? this.onTable : legalTargets(this.rules());
+    const snookered = this.game === 'blackball' && !this.ballInHand && isSnookered(this.world, this.targets);
+    return { game: this.game, pots, snookered, zone: this.zone, lie: this.lie ?? undefined };
   }
 
   private nearestPocket(angle: number) {
@@ -419,11 +564,17 @@ export class Match {
   }
 
   private timeFoul() {
+    // Pyramid: a slow choice is made for the player instead of being another foul.
+    if (this.taking) return this.take(this.onTable[0]);
+    if (this.choices.length) return this.decide('play');
     this.tally[this.current].fouls++;
     this.tally[this.current].run = 0;
-    this.hooks.message('Time foul', `${this.config.players[1 - this.current].name} has ball in hand`, 'foul');
+    const name = this.config.players[1 - this.current].name;
+    const take = this.game === 'pyramid' && !this.breakShot;
+    const free = this.game === 'blackball' && !this.breakShot;
+    this.hooks.message('Time foul', this.breakShot && this.game !== 'eight' ? `${name} breaks` : take ? `${name} takes a ball` : free ? `${name} has a free shot` : `${name} has ball in hand`, 'foul');
     this.current = (1 - this.current) as 0 | 1;
-    this.beginTurn(true);
+    this.beginTurn(take ? this.ballInHand : true, { free, take, pending: take ? ['play', 'pass'] : [] });
   }
 
   private finishShot() {
@@ -455,8 +606,9 @@ export class Match {
       return;
     }
 
-    const o = judge(state, shot);
-    const mine = (id: number) => id > 0 && (id === 8 ? o.winner === me : o.groups[me] ? groupOf(id) === o.groups[me] : true);
+    const pyramid = this.game === 'pyramid';
+    const o = judgeFor(this.game)(state, shot);
+    const mine = (id: number) => pyramid || (id > 0 && (id === 8 ? o.winner === me : o.groups[me] ? groupOf(id) === o.groups[me] : true));
     const potted = shot.pocketed.filter((p) => mine(p.ball)).length;
     const legal = potted > 0 && !o.foul;
     if (!state.breakShot) tally.shots++;
@@ -475,6 +627,12 @@ export class Match {
       if (theirs && own && !this.onTable.some((b) => groupOf(b) === theirs) && this.onTable.filter((b) => groupOf(b) === own).length >= 4) this.comeback[p] = true;
     }
 
+    for (const b of o.respot ?? []) spotBall(this.world, b);
+    if (o.points) {
+      this.scores[me] += o.points;
+      if (o.winner === null) this.hooks.message(o.points > 1 ? `${o.points} balls` : 'One ball', `${this.config.players[me].name} has ${this.scores[me]} of ${PYRAMID_TARGET}`, 'good');
+    }
+
     if (o.winner !== null) {
       this.end(o.winner, o.reason);
       return;
@@ -482,21 +640,24 @@ export class Match {
 
     const names = this.config.players.map((p) => p.name);
     if (o.rerack) {
-      this.hooks.message('Illegal break', `Fewer than four balls reached a cushion. ${names[o.next]} breaks.`, 'foul');
+      if (o.reason === 'black-on-break') this.hooks.message('Black on the break', `Racked again. ${names[o.next]} breaks.`, 'info');
+      else this.hooks.message('Illegal break', `Fewer than four balls reached a cushion. ${names[o.next]} breaks.`, 'foul');
       this.breaker = o.next;
       this.rack();
       return;
     }
     if (o.spotEight) spotBall(this.world, 8);
-    if (o.foul) this.hooks.message(`Foul: ${FOUL_TEXT[o.foul].toLowerCase()}`, `${names[o.next]} has ball in hand`, 'foul');
-    else if (o.groupsJustSet) this.hooks.message(`${names[me]} ${me === 0 && this.config.mode !== 'local' ? 'plays' : 'is on'} ${o.groups[me]}`, `${names[1 - me]} has ${o.groups[1 - me]}`, 'good');
+    if (o.foul) this.hooks.message(`Foul: ${FOUL_TEXT[o.foul].toLowerCase()}`, `${names[o.next]} ${pyramid ? 'takes a ball' : o.freeShot ? 'has a free shot' : 'has ball in hand'}`, 'foul');
+    else if (o.takes === me) this.hooks.message('Cue ball potted', `It counts. ${names[me]} takes a ball off the table`, 'good');
+    else if (o.groupsJustSet) this.hooks.message(`${names[me]} ${me === 0 && this.config.mode !== 'local' ? 'plays' : 'is on'} ${GROUP_NAME[this.game][o.groups[me]!]}`, `${names[1 - me]} has ${GROUP_NAME[this.game][o.groups[1 - me]!]}`, 'good');
     else if (o.spotEight) this.hooks.message('8-ball on the break', 'It goes back on its spot and play continues', 'info');
     if (o.next !== me) tally.run = 0;
     this.current = o.next;
     this.breakShot = false;
     const wasEight = this.shootingEight;
-    this.beginTurn(o.ballInHand);
-    if (wasEight && !o.foul && !this.player.ai && this.config.callEight) this.hooks.message('Black ball', 'Tap a pocket to call it, then shoot', 'info');
+    const pending: Choice[] = !pyramid || !o.foul ? [] : state.breakShot ? ['play', 'pass', 'rerack'] : ['play', 'pass'];
+    this.beginTurn(o.ballInHand, { free: o.freeShot, take: o.takes === o.next, pending });
+    if (wasEight && !o.foul && !this.player.ai && this.callsEight) this.hooks.message('Black ball', 'Tap a pocket to call it, then shoot', 'info');
   }
 
   forfeit() {

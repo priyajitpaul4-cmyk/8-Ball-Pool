@@ -90,3 +90,19 @@ describe('tournament', () => {
     expect(t.winners[0][0]).toBe(1);
   });
 });
+
+describe('the other games', () => {
+  it('counts them separately and keeps the shared totals', () => {
+    recordMatch(win);
+    recordMatch({ ...win, game: 'blackball', reason: 'black-potted' });
+    recordMatch({ ...win, game: 'pyramid', won: false, reason: 'first-to-eight' });
+    expect(profile.stats).toMatchObject({ played: 3, won: 2, byGame: { blackball: { won: 1, lost: 0 }, pyramid: { won: 0, lost: 1 } } });
+    expect(profile.history.map((h) => h.game)).toEqual(['pyramid', 'blackball', 'eight']);
+  });
+  it('loads a save made before they existed', () => {
+    const { byGame: _, ...stats } = freshProfile().stats;
+    const { seenGames: __, ...old } = freshProfile();
+    const p = merge(freshProfile(), JSON.parse(JSON.stringify({ ...old, coins: 750, stats: { ...stats, won: 9, played: 12 }, equipped: { table: 'lounge', cue: 'house', balls: 'classic' } })));
+    expect(p).toMatchObject({ coins: 750, seenGames: [], stats: { won: 9, played: 12, byGame: { pyramid: { won: 0, lost: 0 } } }, equipped: { table: 'lounge' } });
+  });
+});

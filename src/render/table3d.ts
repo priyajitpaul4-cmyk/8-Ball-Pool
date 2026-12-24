@@ -283,6 +283,10 @@ export class Table3D {
     spot.position.set(FOOT_X, 0, CLOTH_Z + 0.0004);
     this.group.add(spot);
 
+    this.line.position.z = CLOTH_Z + 0.0003;
+    this.line.visible = false;
+    this.group.add(this.line);
+
     // Slate frame, apron and legs
     add(slab(roundedRect(L + RAIL - 0.012, W + RAIL - 0.012, 0.045), -0.2, CLOTH_Z - 0.165 + 0.0, 0.0, 0.9), this.body);
     const frame = roundedRect(L + RAIL - 0.004, W + RAIL - 0.004, 0.052);
@@ -292,6 +296,13 @@ export class Table3D {
     for (const sx of [1, -1]) for (const sy of [1, -1]) add(leg, this.body).position.set(sx * (L - 0.13), sy * (W - 0.07), -0.5);
     const foot = new THREE.CylinderGeometry(0.03, 0.045, 0.03, 20).rotateX(Math.PI / 2);
     for (const sx of [1, -1]) for (const sy of [1, -1]) add(foot, this.metal).position.set(sx * (L - 0.13), sy * (W - 0.07), -0.795);
+  }
+
+  private line = new THREE.Mesh(new THREE.PlaneGeometry(0.0035, W * 2), new THREE.MeshBasicMaterial({ color: '#f5f0e0', transparent: true, opacity: 0.5 }));
+  /** The line the cue ball is played from behind, in the games that use one. */
+  showLine(x: number | null) {
+    this.line.visible = x !== null;
+    this.line.position.x = x ?? 0;
   }
 
   setSkin(s: TableSkin) {

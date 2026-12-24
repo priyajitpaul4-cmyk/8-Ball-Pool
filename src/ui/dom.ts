@@ -1,5 +1,6 @@
 import { audio } from '../audio/audio';
-import { findItem, type BallSkin } from '../store/catalog';
+import type { Match } from '../game/match';
+import { findItem, skinFor, type BallSkin } from '../store/catalog';
 import { profile } from '../store/store';
 
 type Child = Node | string | number | null | undefined | false;
@@ -41,6 +42,7 @@ const PATHS: Record<string, string> = {
   expand: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
   install: 'M12 4v11M7.5 11L12 15.5 16.5 11M5 20h14',
   check: 'M5 12.5l4.5 4.5L19 7.5',
+  games: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   help: 'M9 9a3 3 0 115 2.2c-1.2.9-2 1.5-2 2.8M12 18h.01',
   restart: 'M19 12a7 7 0 11-2.2-5.1M19 4v4h-4',
 };
@@ -56,14 +58,14 @@ export function icon(name: keyof typeof PATHS | string) {
 }
 
 /** A pool ball drawn in CSS. Used for the scoreboard and as player avatars. */
-export function ball(id: number, cls = '') {
-  const skin = findItem('balls', profile.equipped.balls) as BallSkin;
-  const stripe = id > 8;
+export function ball(id: number, cls = '', set: Match['set'] = 'eight') {
+  const skin = skinFor(set, findItem('balls', profile.equipped.balls) as BallSkin);
+  const stripe = id > 8 && !skin.plain;
   return h('span', {
     class: `ball ${stripe ? 'stripe' : ''} ${cls}`,
-    style: { '--c': id ? skin.colors[(stripe ? id - 8 : id) - 1] : skin.cue, '--w': stripe ? (skin.stripeBase ?? skin.white) : skin.cue, '--d': skin.disc, '--i': skin.ink },
+    style: { '--c': skin.plain ? skin.plain[id] : id ? skin.colors[(stripe ? id - 8 : id) - 1] : skin.cue, '--w': stripe ? (skin.stripeBase ?? skin.white) : skin.cue, '--d': skin.disc, '--i': skin.ink },
     'aria-hidden': true,
-  }, id ? h('i', {}, id) : null);
+  }, id && (!skin.numbered || skin.numbered(id)) ? h('i', {}, id) : null);
 }
 
 export function button(label: Child | Child[], onclick: () => void, cls = '', props: Props = {}) {
