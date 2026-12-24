@@ -17,6 +17,12 @@ A 3D eight-ball pool game for the browser. It installs like an app on phones, ta
 
 Everything is saved in the browser on the device. There is no account, server or tracking, so clearing site data also clears progress.
 
+<p align="center">
+  <a href="https://priyajitpaul4-cmyk.github.io/8-Ball-Pool/">
+    <img src="https://img.shields.io/badge/🎱_PLAY_NOW-LIVE_DEMO-1769AA?style=for-the-badge&logoColor=white" alt="Play 8 Ball Pool Live Demo">
+  </a>
+</p>
+
 ## Controls
 
 | | Touch or mouse | Keyboard (can be changed in Settings) |
