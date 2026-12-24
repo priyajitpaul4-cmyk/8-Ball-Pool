@@ -1,5 +1,5 @@
-import type { Match } from '../game/match';
-import { colourName, GAME_NAME } from '../game/modes';
+import type { Choice, Match } from '../game/match';
+import { GAME_NAME, GROUP_NAME, PYRAMID_TARGET } from '../game/variants';
 import { ballsOf } from '../game/rules';
 import { ACTIVE, MAX_SPIN } from '../physics/world';
 import { audio } from '../audio/audio';
@@ -11,6 +11,8 @@ export interface HudActions {
   pause(): void;
   camera(): void;
   shoot(): void;
+  /** The space taken by the controls changed. */
+  layout(): void;
 }
 
 const VIEW_NAME = { angled: 'Table', cue: 'Cue', top: 'Top' };
@@ -35,6 +37,7 @@ export class Hud {
   private viewLabel = h('span');
   private tools: HTMLElement | null = null;
   private undoBtn: HTMLButtonElement | null = null;
+  private choice = h('div', { class: 'choice', role: 'group', 'aria-label': 'What next?' });
   private bannerTimer = 0;
   private sideCls: string;
 
@@ -65,13 +68,14 @@ export class Hud {
       h('div', { class: 'hud-right' }, this.power, this.shootBtn),
       this.banner,
       this.hint,
+      this.choice,
     );
     if (m.practice) {
       this.undoBtn = button([icon('undo'), h('span', {}, 'Undo')], () => m.undo(), 'tool');
       this.tools = h('div', { class: 'tools' },
         this.undoBtn,
-        button([icon('hand'), h('span', {}, 'Move ball')], () => m.takeInHand(), 'tool'),
-        button([icon('rack'), h('span', {}, 'Rack')], () => m.rack(), 'tool'),
+        button([icon('hand'), h('span', {}, m.game === 'free' ? 'Move balls' : 'Move ball')], () => m.takeInHand(), 'tool'),
+        m.config.layout === 'scatter' ? null : button([icon('rack'), h('span', {}, 'Rack')], () => m.rack(), 'tool'),
         button([icon('scatter'), h('span', {}, 'Scatter')], () => m.rack(true), 'tool'),
       );
       this.el.append(this.tools);
@@ -91,7 +95,7 @@ export class Hud {
     const L = this.el.querySelector('.hud-left')!.getBoundingClientRect();
     const R = this.el.querySelector('.hud-right')!.getBoundingClientRect();
     const [a, b] = L.left < R.left ? [L, R] : [R, L];
-    const bottom = this.tools ? hgt - this.tools.getBoundingClientRect().top + 2 : portrait ? 16 : hgt < 480 ? 4 : 18;
+    const bottom = this.choice.childElementCount ? hgt - this.choice.getBoundingClientRect().top + 4 : this.tools ? hgt - this.tools.getBoundingClientRect().top + 2 : portrait ? 16 : hgt < 480 ? 4 : 18;
     return { top, left: a.right + 4, right: w - b.left + 4, bottom };
   }
 
@@ -113,45 +117,32 @@ export class Hud {
     this.players.forEach((p, i) => {
       const g = m.groups[i as 0 | 1];
       p.root.classList.toggle('active', m.current === i && m.phase !== 'over');
-      // Combo Pyramid has no groups: the scoreboard carries each player's points.
       if (m.game === 'pyramid') {
-        const key = `py:${m.score[i]}`;
-        if (key === p.key) return;
-        p.key = key;
-        p.group.textContent = 'points';
-        p.balls.replaceChildren(h('b', { class: 'sb-score' }, String(m.score[i])));
+        const n = m.scores[i as 0 | 1];
+        if (p.key === `${n}`) return;
+        p.key = `${n}`;
+        p.group.textContent = `${n} of ${PYRAMID_TARGET}`;
+        p.balls.replaceChildren(...Array.from({ length: PYRAMID_TARGET }, (_, k) => (k < n ? ball(1, 'point', 'pyramid') : h('span', { class: 'slot' }))));
         return;
       }
       const left = g ? ballsOf(g).filter((b) => on.has(b)) : [];
       const key = g ? `${g}:${left.join()}` : 'open';
       if (key === p.key) return;
       p.key = key;
-      p.group.textContent = g ? colourName(m.game, g) : '';
+      p.group.textContent = g ? GROUP_NAME[m.game][g] : '';
       if (!g) p.balls.replaceChildren(...Array.from({ length: 7 }, () => h('span', { class: 'slot' })));
       else {
-        const icons = ballsOf(g).map((b) => (on.has(b) ? ball(b) : h('span', { class: 'slot' })));
-        p.balls.replaceChildren(...(left.length ? icons : [ball(8, 'pop'), h('span', { class: 'on-eight' }, m.game === 'blackball' ? 'on the black' : 'on the 8')]));
+        const icons = ballsOf(g).map((b) => (on.has(b) ? ball(b, '', m.set) : h('span', { class: 'slot' })));
+        p.balls.replaceChildren(...(left.length ? icons : [ball(8, 'pop', m.set), h('span', { class: 'on-eight' }, m.game === 'blackball' ? 'on the black' : 'on the 8')]));
       }
     });
     if (m.practice) {
       const t = m.tally[0];
-      this.centre.replaceChildren(
-        h('b', {}, `${m.onTable.length} left`),
-        h('span', {}, `${t.pots}/${t.shots} shots potted`),
-        h('span', {}, m.game === 'free' ? `Rack ${m.racks + 1}` : `Run ${t.run}`),
-      );
+      this.centre.replaceChildren(h('b', {}, `${m.onTable.length} left`), h('span', {}, `${t.pots}/${t.shots} shots potted`), h('span', {}, `Run ${t.run}`));
     } else {
-      const label = m.phase === 'over' ? 'Finished'
-        : m.breakShot ? 'Break'
-          : m.game === 'pyramid' ? GAME_NAME.pyramid
-            : !m.groups[0] ? 'Open table'
-              : m.shootingEight ? (m.game === 'blackball' ? 'For the black' : 'For the 8')
-                : (m.config.title ?? '8-ball');
+      const label = m.phase === 'over' ? 'Finished' : m.breakShot ? 'Break' : m.freeShot ? 'Free shot' : m.game === 'pyramid' ? `First to ${PYRAMID_TARGET}` : !m.groups[0] ? 'Open table' : m.shootingEight ? (m.game === 'blackball' ? 'For the black' : 'For the 8') : (m.config.title ?? GAME_NAME[m.game]);
       const clock = m.config.shotClock && m.humanTurn ? Math.max(0, Math.ceil(m.clock)) : null;
-      const sub = clock !== null ? `${clock}s`
-        : m.game === 'pyramid' ? `${m.score[0]} – ${m.score[1]}`
-          : m.config.title && label !== m.config.title ? m.config.title : '';
-      this.centre.replaceChildren(h('b', {}, label), h('span', { class: clock !== null && clock <= 10 ? 'late' : '' }, sub));
+      this.centre.replaceChildren(h('b', {}, label), h('span', { class: clock !== null && clock <= 10 ? 'late' : '' }, clock !== null ? `${clock}s` : m.config.title && label !== m.config.title ? m.config.title : ''));
       if (clock !== null && clock <= 5 && clock > 0) audio.tick();
     }
     const human = m.humanTurn;
@@ -161,9 +152,25 @@ export class Hud {
     const p = m.player;
     this.hint.textContent =
       m.phase === 'think' ? `${p.name} is lining up` :
-      human && m.needsCall ? (m.game === 'blackball' ? 'Tap a pocket to call the black' : 'Tap a pocket to call the 8-ball') :
+      human && m.taking ? 'Tap an object ball to lift it off for a point' :
+      human && m.choices.length ? '' :
+      human && m.freeShot ? (m.canLeave ? 'Free shot: play from here, or drag the cue ball behind the line' : 'Free shot: drag the cue ball behind the line') :
+      human && m.game === 'pyramid' && m.ballInHand && !m.breakShot ? (m.zone[0] > 0 ? 'All balls are behind the line: play from the far end' : 'Cue ball behind the line: hit a ball beyond it first') :
+      human && m.arranging ? 'Drag any ball to arrange the table' :
+      human && m.needsCall ? 'Tap a pocket to call the 8-ball' :
       human && m.ballInHand ? (m.breakShot ? 'Drag the cue ball behind the line, then break' : 'Ball in hand: drag the cue ball anywhere') : '';
     this.hint.hidden = !this.hint.textContent;
+    const choices = human ? m.choices : [];
+    const key = choices.join();
+    if (this.choice.dataset.key !== key) {
+      this.choice.dataset.key = key;
+      const other = m.config.players[1 - m.current]?.name;
+      const label: Record<Choice, string> = { play: 'Play on', pass: `Make ${other} play`, rerack: 'New rack, I break' };
+      this.choice.hidden = !choices.length;
+      this.choice.replaceChildren(...choices.map((c, i) => button(label[c], () => m.choose(c), i ? '' : 'primary')));
+      if (this.el.isConnected) this.act.layout();
+    }
+
     this.syncAim();
   }
 
@@ -264,6 +271,7 @@ export class Hud {
 export function bindTable(canvas: HTMLCanvasElement, get: () => { m: Match; stage: import('../render/stage').Stage } | null) {
   const pts = new Map<number, { x: number; y: number }>();
   let mode: 'none' | 'aim' | 'ball' | 'pinch' = 'none';
+  let held = 0;
   let last = { x: 0, y: 0 };
   let travelled = 0;
   let pinch = 0;
@@ -283,10 +291,16 @@ export function bindTable(canvas: HTMLCanvasElement, get: () => { m: Match; stag
     last = { x: e.clientX, y: e.clientY };
     travelled = 0;
     mode = 'aim';
-    if (g.m.humanTurn && g.m.ballInHand) {
-      const c = g.m.world.balls[0];
+    let near = Math.max(34, g.stage.ballScreenRadius * 1.6);
+    for (const c of g.m.world.balls) {
+      if (c.state !== ACTIVE || !g.m.canMove(c.id)) continue;
       const s = g.stage.toScreen(c.x, c.y);
-      if (Math.hypot(s.x - e.clientX, s.y - e.clientY) < Math.max(34, g.stage.ballScreenRadius * 1.6)) mode = 'ball';
+      const d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
+      if (d < near) {
+        near = d;
+        held = c.id;
+        mode = 'ball';
+      }
     }
   });
 
@@ -305,7 +319,7 @@ export function bindTable(canvas: HTMLCanvasElement, get: () => { m: Match; stag
     travelled += Math.abs(dx) + Math.abs(dy);
     if (mode === 'ball') {
       const p = stage.pick(e.clientX, e.clientY);
-      if (p) m.moveCueBall(p.x, p.y);
+      if (p) m.moveBall(held, p.x, p.y);
     } else if (mode === 'aim' && travelled > 4) {
       const speed = profile.settings.aimSpeed;
       if (stage.view === 'cue') {
@@ -350,7 +364,16 @@ export function bindTable(canvas: HTMLCanvasElement, get: () => { m: Match; stag
 }
 
 function tap(m: Match, stage: import('../render/stage').Stage, x: number, y: number) {
-  if (m.shootingEight && m.config.callEight) {
+  if (m.taking) {
+    const p = stage.pick(x, y);
+    const near = m.world.balls.filter((b) => b.id && b.state === ACTIVE).map((b) => ({ id: b.id, d: p ? Math.hypot(b.x - p.x, b.y - p.y) : 9 })).sort((a, b) => a.d - b.d)[0];
+    if (near && near.d < 0.07) {
+      m.takeBall(near.id);
+      audio.click();
+    }
+    return;
+  }
+  if (m.shootingEight && m.callsEight) {
     const id = stage.pickPocket(x, y);
     if (id >= 0) {
       m.callPocket(id);

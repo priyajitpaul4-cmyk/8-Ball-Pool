@@ -3,7 +3,7 @@ import { judge, legalTargets, type RulesState, type ShotSummary } from '../src/g
 
 const all = Array.from({ length: 15 }, (_, i) => i + 1);
 const state = (o: Partial<RulesState> = {}): RulesState => ({ current: 0, groups: [null, null], breakShot: false, onTable: all, calledPocket: null, ...o });
-const shot = (firstHit: number | null, balls: number[] = [], o: Partial<ShotSummary> = {}): ShotSummary => ({ firstHit, railAfterContact: true, objectRails: 5, pocketed: balls.map((ball) => ({ ball, pocket: 2 })), ...o });
+const shot = (firstHit: number | null, balls: number[] = [], o: Partial<ShotSummary> = {}): ShotSummary => ({ firstHit, railAfterContact: true, objectRails: 5, crossed: 5, complete: true, pocketed: balls.map((ball) => ({ ball, pocket: 2 })), ...o });
 const solids = { groups: ['solids', 'stripes'] as RulesState['groups'] };
 const onlyEight = { ...solids, onTable: [8, 9, 10] };
 

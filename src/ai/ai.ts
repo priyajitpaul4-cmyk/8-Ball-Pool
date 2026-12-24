@@ -2,7 +2,7 @@ import { gauss, makeRng, type Rng } from '../physics/rng';
 import { BALL_R as R, FOOT_X, HALF_L, HALF_W, HEAD_X, POCKETS } from '../physics/table';
 import { ACTIVE, MAX_SPEED, World } from '../physics/world';
 import { summarise } from '../game/rules';
-import type { GameKind } from '../game/modes';
+import type { GameId } from '../game/variants';
 
 export type Difficulty = 'easy' | 'medium' | 'hard' | 'expert';
 export const DIFFICULTIES: Difficulty[] = ['easy', 'medium', 'hard', 'expert'];
@@ -38,11 +38,19 @@ export interface AiRequest {
   breakShot: boolean;
   ballInHand: boolean;
   difficulty: Difficulty;
-  /** Rule set in play; the 8-ball only ends the frame in some of them. */
-  game?: GameKind;
   seed: number;
   /** Stop searching after this many milliseconds and play the best shot so far. */
   budgetMs?: number;
+  /** Which rules apply. 8-ball when omitted. */
+  game?: GameId;
+  /** Balls worth potting, when that is not the same as the balls that may be hit first. */
+  pots?: number[];
+  /** Limits on x for a cue ball in hand. Anywhere when omitted. */
+  zone?: [number, number];
+  /** Where the cue ball lies, if it may be left there instead of being moved. */
+  lie?: { x: number; y: number };
+  /** No straight path to a legal ball, so no cushion is needed. */
+  snookered?: boolean;
 }
 
 export interface AiShot {
@@ -74,6 +82,8 @@ interface Ctx {
 }
 
 const late = (ctx: Ctx) => performance.now() > ctx.deadline;
+
+const potsOf = (req: AiRequest) => req.pots ?? req.targets;
 
 const AI_STEP = 1 / 500;
 
@@ -125,6 +135,33 @@ function potEase(w: World, cx: number, cy: number, target: number, pocket: numbe
   return { ease, angle: Math.atan2(cdy, cdx), cd, pd, cut };
 }
 
+/**
+ * Potting the cue ball off an object ball, which scores in pyramid. A cue ball without spin leaves
+ * the contact at a right angle to the line of centres, so aim for the contact that points it at the pocket.
+ */
+function inOffEase(w: World, target: number, pocket: number, s: number) {
+  const c = w.balls[0];
+  const b = w.balls[target];
+  const p = POCKETS[pocket];
+  const pd = Math.hypot(p.ax - b.x, p.ay - b.y);
+  if (pd < 2.2 * R) return null;
+  const a = Math.atan2(p.ay - b.y, p.ax - b.x) + s * Math.acos((2 * R) / pd);
+  const gx = b.x + Math.cos(a) * 2 * R;
+  const gy = b.y + Math.sin(a) * 2 * R;
+  if (Math.abs(gx) > HALF_L - R || Math.abs(gy) > HALF_W - R) return null;
+  const out = Math.hypot(p.ax - gx, p.ay - gy) || 1e-6;
+  const ux = (p.ax - gx) / out;
+  const uy = (p.ay - gy) / out;
+  const entry = -(ux * p.nx + uy * p.ny);
+  if (entry < (p.corner ? 0.5 : 0.6)) return null;
+  const cd = Math.hypot(gx - c.x, gy - c.y) || 1e-6;
+  const cut = ((gx - c.x) * ux + (gy - c.y) * uy) / cd;
+  const into = ((gx - c.x) * (b.x - gx) + (gy - c.y) * (b.y - gy)) / (cd * 2 * R);
+  if (cut < 0.35 || into < 0.15) return null;
+  if (!clear(w, c.x, c.y, gx, gy, [0, target], 2 * R * 0.985) || !clear(w, gx, gy, p.ax, p.ay, [0, target])) return null;
+  return { ease: (0.6 * cut) / (0.25 + out * (0.4 + cd)), angle: Math.atan2(gy - c.y, gx - c.x), cd, pd: out, cut };
+}
+
 function bestLeave(w: World, targets: number[]) {
   const cue = w.balls[0];
   if (cue.state !== ACTIVE) return 0;
@@ -150,12 +187,21 @@ function directCandidates(ctx: Ctx): Candidate[] {
   const { base, req, skill } = ctx;
   const cue = base.balls[0];
   const shots: Candidate[] = [];
+  const wanted = potsOf(req);
   const pots: { t: number; p: number; e: NonNullable<ReturnType<typeof potEase>> }[] = [];
-  for (const t of req.targets)
+  for (const t of req.targets) {
+    if (!wanted.includes(t)) continue;
     for (const p of POCKETS) {
       const e = potEase(base, cue.x, cue.y, t, p.id);
       if (e) pots.push({ t, p: p.id, e });
+      if (req.game === 'pyramid') {
+        for (const s of [1, -1]) {
+          const i = inOffEase(base, t, p.id, s);
+          if (i) pots.push({ t: 0, p: p.id, e: i });
+        }
+      }
     }
+  }
   pots.sort((a, b) => b.e.ease - a.e.ease);
   const spins = skill.spin
     ? [[0, 0], [0, 0.35], [0, -0.4], [0.3, 0], [-0.3, 0], [0.25, 0.25], [-0.25, 0.25]]
@@ -178,22 +224,33 @@ function directCandidates(ctx: Ctx): Candidate[] {
 function score(ctx: Ctx, c: Candidate, w: World, s: ReturnType<typeof summarise>) {
   const { req, skill } = ctx;
   const potted = s.pocketed.map((p) => p.ball);
-  const eightShot = req.targets.length === 1 && req.targets[0] === 8;
-  // In Combo Pyramid the 8 is an ordinary ball, not a frame-winner to avoid.
-  const eightEnds = (req.game ?? 'eight') !== 'pyramid';
-  if (eightEnds && potted.includes(8) && !eightShot) return -20;
+  if (req.game === 'pyramid') return pyramidScore(ctx, c, w, s);
+  const wanted = potsOf(req);
+  const eightShot = wanted.length === 1 && wanted[0] === 8;
+  if (potted.includes(8) && !eightShot) return -20;
   if (potted.includes(0)) return eightShot && potted.includes(8) ? -20 : -5;
-  if (s.firstHit === null || !req.targets.includes(s.firstHit) || !s.railAfterContact) return -4;
+  if (s.firstHit === null || !req.targets.includes(s.firstHit) || (!s.railAfterContact && !req.snookered)) return -4;
   if (eightShot) {
     const e = s.pocketed.find((p) => p.ball === 8);
     if (e) return e.pocket === c.pocket || c.pocket < 0 ? 12 : 2;
   }
-  const made = potted.filter((b) => req.targets.includes(b)).length;
-  if (!made) return missScore(ctx, w);
+  const made = potted.filter((b) => wanted.includes(b)).length;
+  if (!made) return req.game === 'blackball' && potted.length ? -4 : missScore(ctx, w);
   const gifts = potted.filter((b) => req.opponent.includes(b)).length;
-  let after = req.targets.filter((t) => w.balls[t].state === ACTIVE);
+  let after = wanted.filter((t) => w.balls[t].state === ACTIVE);
   if (!after.length && w.balls[8].state === ACTIVE) after = [8];
   return 5 + 0.35 * (made - 1) - 0.4 * gifts + 4 * skill.position * bestLeave(w, after) + Math.min(0.8, c.ease * 0.3);
+}
+
+/** Every ball counts in pyramid, including the cue ball off another ball. */
+function pyramidScore(ctx: Ctx, c: Candidate, w: World, s: ReturnType<typeof summarise>) {
+  const { req, skill } = ctx;
+  if (s.firstHit === null || !req.targets.includes(s.firstHit)) return -4;
+  const made = s.pocketed.length;
+  if (!made && !s.complete) return -4;
+  const left = potsOf(req).filter((t) => w.balls[t].state === ACTIVE);
+  if (!made) return 1.5 - 2 * bestLeave(w, left);
+  return 5 + 1.4 * (made - 1) + 4 * skill.position * (w.balls[0].state === ACTIVE ? bestLeave(w, left) : 0.35) + Math.min(0.8, c.ease * 0.3);
 }
 
 /** A legal shot that pots nothing: judged by how little it leaves the opponent. */
@@ -229,7 +286,7 @@ function sweep(ctx: Ctx, n: number) {
       if (v > bestScore) {
         bestScore = v;
         best = c;
-        const pot = s.pocketed.find((p) => ctx.req.targets.includes(p.ball));
+        const pot = s.pocketed.find((p) => potsOf(ctx.req).includes(p.ball));
         c.pocket = pot ? pot.pocket : -1;
       }
     }
@@ -245,7 +302,7 @@ function refine(ctx: Ctx, c: Candidate) {
   for (let i = -6; i <= 6; i++) {
     const t = { ...c, angle: c.angle + (i * 0.22 * Math.PI) / 180 };
     const s = run(ctx, t);
-    const ok = s.pocketed.some((p) => p.ball === c.target && p.pocket === c.pocket) && !s.pocketed.some((p) => p.ball === 0);
+    const ok = s.pocketed.some((p) => p.ball === c.target && p.pocket === c.pocket) && (ctx.req.game === 'pyramid' || !s.pocketed.some((p) => p.ball === 0));
     if (ok) run0++;
     if (!ok || i === 6) {
       const end = ok ? i : i - 1;
@@ -305,6 +362,7 @@ function choose(ctx: Ctx): { c: Candidate; score: number } {
 function placements(ctx: Ctx) {
   const { base, req, skill, rng } = ctx;
   const spots: { x: number; y: number; ease: number }[] = [];
+  if (req.zone) return zoned(ctx, req.zone);
   for (const t of req.targets) {
     const b = base.balls[t];
     for (const p of POCKETS) {
@@ -334,6 +392,51 @@ function placements(ctx: Ctx) {
   return spots.slice(0, skill.safety ? 6 : skill.sims >= 40 ? 3 : 2);
 }
 
+/** Placements when the cue ball must stay behind a line. */
+function zoned({ base, req, skill, rng }: Ctx, [x0, x1]: [number, number]) {
+  const spots: { x: number; y: number; ease: number }[] = [];
+  const wanted = potsOf(req).filter((t) => req.targets.includes(t));
+  const add = (x: number, y: number, must = false) => {
+    if (!must && !base.isFree(x, y, 0, 0.004)) return;
+    let ease = 0;
+    for (const t of wanted) for (const p of POCKETS) ease = Math.max(ease, potEase(base, x, y, t, p.id)?.ease ?? 0);
+    spots.push({ x, y, ease });
+  };
+  const lo = Math.max(x0, -HALF_L + R + 0.004);
+  const hi = Math.min(x1, HALF_L - R - 0.004);
+  for (let i = 0; i < 4; i++) for (let k = 0; k < 15; k++) add(lo + (hi - lo) * ((i + rng()) / 4), (HALF_W - 0.05) * ((k + rng()) / 7.5 - 1));
+  if (req.lie) add(req.lie.x, req.lie.y, true);
+  spots.sort((a, b) => b.ease - a.ease);
+  // Neighbouring spots play the same shot, so spread the choices out.
+  const apart: typeof spots = [];
+  for (const s of spots) if (!apart.some((q) => Math.hypot(q.x - s.x, q.y - s.y) < 0.1)) apart.push(s);
+  return apart.slice(0, skill.safety ? 6 : skill.sims >= 40 ? 3 : 2);
+}
+
+/** Pyramid: the object ball to lift off after a foul or a potted cue ball. Keeps the easy ones for the next shot. */
+export function pickRemoval(balls: AiRequest['balls']) {
+  const w = new World();
+  for (const b of balls) w.place(b.id, b.x, b.y);
+  let best = -1;
+  let low = Infinity;
+  for (const b of balls) {
+    if (!b.id) continue;
+    const e = bestLeave(w, [b.id]) - 0.02 * Math.min(...POCKETS.map((p) => Math.hypot(p.x - b.x, p.y - b.y)));
+    if (e < low) {
+      low = e;
+      best = b.id;
+    }
+  }
+  return best;
+}
+
+/** Is there a straightforward pot on? Decides whether to play or to make the opponent play again. */
+export function hasPot(balls: AiRequest['balls'], targets: number[]) {
+  const w = new World();
+  for (const b of balls) w.place(b.id, b.x, b.y);
+  return w.balls[0].state === ACTIVE && bestLeave(w, targets) > 0.25;
+}
+
 export function planShot(req: AiRequest): AiShot {
   const rng = makeRng(req.seed);
   const skill = SKILLS[req.difficulty];
@@ -342,7 +445,7 @@ export function planShot(req: AiRequest): AiShot {
 
   if (req.breakShot) {
     const y = (rng() < 0.5 ? -1 : 1) * (0.05 + rng() * 0.18);
-    const x = HEAD_X - 0.05 * rng();
+    const x = (req.zone ? req.zone[1] : HEAD_X) - 0.05 * rng();
     const err = ((gauss(rng) * skill.aim * 0.5) / 180) * Math.PI;
     const strength = { easy: 0.78, medium: 0.9, hard: 1, expert: 1 }[req.difficulty];
     return { angle: Math.atan2(-y, FOOT_X - x) + err, speed: MAX_SPEED * 1.25 * strength, side: 0, top: 0.08, place: { x, y }, pocket: null };
@@ -364,7 +467,7 @@ export function planShot(req: AiRequest): AiShot {
       }
     }
     if (!pick) {
-      place = { x: HEAD_X, y: 0 };
+      place = { x: req.zone ? (req.zone[0] + req.zone[1]) / 2 : HEAD_X, y: 0 };
       base.place(0, place.x, place.y);
       pick = choose(ctx);
     }

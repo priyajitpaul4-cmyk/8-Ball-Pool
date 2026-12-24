@@ -1,5 +1,5 @@
 import type { Difficulty } from '../ai/ai';
-import type { GameKind } from '../game/modes';
+import type { GameId } from '../game/variants';
 import type { ItemKind } from './catalog';
 
 export type Mode = 'practice' | 'ai' | 'quick' | 'local' | 'tournament';
@@ -59,13 +59,15 @@ export interface Stats {
   localGames: number;
   playSeconds: number;
   byDifficulty: Record<Difficulty, { won: number; lost: number }>;
+  /** Matches against the computer in the other games. Everything else in the totals was 8-ball. */
+  byGame: Record<'pyramid' | 'blackball', { won: number; lost: number }>;
 }
 
 export interface HistoryEntry {
   at: number;
   mode: Mode;
-  /** Game mode played; missing on entries saved before modes existed (eight ball). */
-  game?: GameKind;
+  /** Missing on matches saved before the other games were added: those were 8-ball. */
+  game?: GameId;
   opponent: string;
   avatar: number;
   difficulty: Difficulty | null;
@@ -112,6 +114,8 @@ export interface Profile {
   settings: Settings;
   tournament: TournamentState | null;
   seenHelp: boolean;
+  /** Games whose rules have been shown once. */
+  seenGames: string[];
   lastLocalName: string;
 }
 
@@ -128,6 +132,7 @@ export function freshProfile(): Profile {
       played: 0, won: 0, streak: 0, bestStreak: 0, shots: 0, pots: 0, balls: 0, fouls: 0, bestRun: 0, runouts: 0, banks: 0,
       combos: 0, spinPots: 0, tournaments: 0, titles: 0, practiceBalls: 0, localGames: 0, playSeconds: 0,
       byDifficulty: { easy: { won: 0, lost: 0 }, medium: { won: 0, lost: 0 }, hard: { won: 0, lost: 0 }, expert: { won: 0, lost: 0 } },
+      byGame: { pyramid: { won: 0, lost: 0 }, blackball: { won: 0, lost: 0 } },
     },
     history: [],
     achievements: {},
@@ -140,6 +145,7 @@ export function freshProfile(): Profile {
     },
     tournament: null,
     seenHelp: false,
+    seenGames: [],
     lastLocalName: 'Player 2',
   };
 }

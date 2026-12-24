@@ -38,6 +38,8 @@ export interface Ball {
   wx: number;
   wy: number;
   wz: number;
+  /** Which side of the centre line the ball is on: -1 head, 1 foot. */
+  half: number;
   /** Orientation, only tracked by worlds that are rendered. */
   q: [number, number, number, number];
 }
@@ -46,10 +48,12 @@ export type PhysicsEvent =
   | { type: 'hit'; a: number; b: number; speed: number; x: number; y: number }
   | { type: 'cushion'; ball: number; speed: number; x: number; y: number }
   | { type: 'pocket'; ball: number; pocket: number; speed: number }
-  | { type: 'drop'; ball: number; pocket: number };
+  | { type: 'drop'; ball: number; pocket: number }
+  /** The ball's centre passed the line between the middle pockets. */
+  | { type: 'cross'; ball: number };
 
 export function makeBall(id: number): Ball {
-  return { id, state: OUT, pocket: -1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, q: [0, 0, 0, 1] };
+  return { id, state: OUT, pocket: -1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, wx: 0, wy: 0, wz: 0, half: 1, q: [0, 0, 0, 1] };
 }
 
 /** Velocity-dependent rubber restitution: firm shots compress the cushion and lose more energy. */
@@ -78,6 +82,7 @@ export class World {
       a.x = b.x; a.y = b.y; a.z = b.z;
       a.vx = b.vx; a.vy = b.vy; a.vz = b.vz;
       a.wx = b.wx; a.wy = b.wy; a.wz = b.wz;
+      a.half = b.half;
     }
     this.events.length = 0;
     return this;
@@ -106,6 +111,7 @@ export class World {
 
   /** Strike the cue ball. side/top are tip offsets as a fraction of the radius (+side = right, +top = follow). */
   strike(angle: number, speed: number, side = 0, top = 0) {
+    for (const b of this.balls) b.half = b.x < 0 ? -1 : 1;
     const c = this.balls[0];
     const dx = Math.cos(angle);
     const dy = Math.sin(angle);
@@ -140,6 +146,10 @@ export class World {
     this.advance(dt);
     for (const b of this.balls) {
       if (b.state !== ACTIVE || (b.vx === 0 && b.vy === 0)) continue;
+      if (b.x * b.half < 0) {
+        b.half = -b.half;
+        this.events.push({ type: 'cross', ball: b.id });
+      }
       if (Math.abs(b.x) < HALF_L - 0.1 && Math.abs(b.y) < HALF_W - 0.02) continue;
       this.capture(b);
     }

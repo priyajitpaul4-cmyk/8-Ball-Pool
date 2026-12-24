@@ -11,6 +11,8 @@ export const HALF_W = 0.56;
 export const CUSHION_DEPTH = 0.05;
 export const HEAD_X = -HALF_L / 2;
 export const FOOT_X = HALF_L / 2;
+/** Blackball plays from behind a line one fifth of the way up the table, not from the head string. */
+export const BLACKBALL_BAULK_X = -HALF_L * 0.6;
 
 const CORNER_CUT = 0.0925; // distance of a corner jaw from the (virtual) table corner
 const SIDE_CUT = 0.069; // half of the side pocket mouth

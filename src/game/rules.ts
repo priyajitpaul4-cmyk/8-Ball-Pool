@@ -1,7 +1,17 @@
+import { HALF_L, HALF_W } from '../physics/table';
 import type { PhysicsEvent } from '../physics/world';
 
 export type Group = 'solids' | 'stripes';
-export type FoulReason = 'scratch' | 'no-contact' | 'wrong-ball' | 'no-rail' | 'time';
+export type FoulReason =
+  | 'scratch' | 'no-contact' | 'wrong-ball' | 'no-rail' | 'time'
+  /** Blackball: only an opponent's ball went down. */
+  | 'opponent-only'
+  /** Blackball and pyramid: the break did not open the balls enough. */
+  | 'weak-break'
+  /** Pyramid: from the house, a ball outside it must be hit first. */
+  | 'house'
+  /** Pyramid: too little happened after contact. */
+  | 'soft';
 
 export const groupOf = (id: number): Group | null => (id >= 1 && id <= 7 ? 'solids' : id >= 9 && id <= 15 ? 'stripes' : null);
 export const otherGroup = (g: Group): Group => (g === 'solids' ? 'stripes' : 'solids');
@@ -16,25 +26,51 @@ export interface ShotSummary {
   objectRails: number;
   /** Pocketed balls in order, with the pocket used. Includes the cue ball (id 0). */
   pocketed: { ball: number; pocket: number }[];
+  /** Distinct object balls whose centre passed the line between the middle pockets. */
+  crossed: number;
+  /**
+   * The pyramid test for a completed stroke. After contact, something was potted, or one chain of
+   * movement touched two different cushions, or touched a cushion and crossed the centre line.
+   */
+  complete: boolean;
 }
+
+const railAt = (x: number, y: number) => (HALF_L - Math.abs(x) < HALF_W - Math.abs(y) ? (x > 0 ? 1 : 2) : y > 0 ? 4 : 8);
+const CROSSED = 16;
 
 export function summarise(events: readonly PhysicsEvent[]): ShotSummary {
   let firstHit: number | null = null;
   let railAfterContact = false;
   const rails = new Set<number>();
   const pocketed: ShotSummary['pocketed'] = [];
+  const crossed = new Set<number>();
+  let complete = false;
+  // What each ball, or a ball that drove it, has done since the first contact: rails touched, line crossed.
+  const done = new Array<number>(16).fill(0);
   for (const e of events) {
     if (e.type === 'hit') {
       if (firstHit === null && (e.a === 0 || e.b === 0)) firstHit = e.a === 0 ? e.b : e.a;
+      else if (firstHit !== null) done[e.a] = done[e.b] = done[e.a] | done[e.b];
     } else if (e.type === 'cushion') {
       if (firstHit !== null) railAfterContact = true;
       if (e.ball !== 0) rails.add(e.ball);
+      if (firstHit !== null) {
+        const rail = railAt(e.x, e.y);
+        if (done[e.ball] & ~rail) complete = true;
+        done[e.ball] |= rail;
+      }
+    } else if (e.type === 'cross') {
+      if (e.ball) crossed.add(e.ball);
+      if (firstHit !== null) {
+        if (done[e.ball] & ~CROSSED) complete = true;
+        done[e.ball] |= CROSSED;
+      }
     } else if (e.type === 'pocket') {
-      if (firstHit !== null) railAfterContact = true;
+      if (firstHit !== null) railAfterContact = complete = true;
       pocketed.push({ ball: e.ball, pocket: e.pocket });
     }
   }
-  return { firstHit, railAfterContact, objectRails: rails.size, pocketed };
+  return { firstHit, railAfterContact, objectRails: rails.size, pocketed, crossed: crossed.size, complete };
 }
 
 export interface RulesState {
@@ -45,8 +81,14 @@ export interface RulesState {
   onTable: number[];
   /** Pocket nominated for the 8-ball, or null when no call is required. */
   calledPocket: number | null;
-  /** Points each player held before the shot (Combo Pyramid). */
+  /** Blackball: the free shot that follows a foul. */
+  freeShot?: boolean;
+  /** Blackball: no legal ball could be hit in a straight line, so no cushion is needed. */
+  snookered?: boolean;
+  /** Pyramid: points before the shot. */
   scores?: [number, number];
+  /** Pyramid: balls that may not be hit first because this shot is played from the house. */
+  house?: number[];
 }
 
 export interface Outcome {
@@ -63,16 +105,24 @@ export interface Outcome {
     | 'eight-foul'
     | 'eight-wrong-pocket'
     | 'illegal-break'
-    | 'pyramid-clear'
+    | 'black-potted'
+    | 'black-early'
+    | 'black-foul'
+    | 'black-on-break'
+    | 'first-to-eight'
     | 'foul'
     | 'continue'
     | 'miss';
   spotEight: boolean;
   rerack: boolean;
-  /** Balls to put back on the table: re-spotted colours (blackball) or foul pots (pyramid). */
+  /** Blackball: the next player starts with a free shot. */
+  freeShot?: boolean;
+  /** Pyramid: object balls potted by the shooter that count. */
+  points?: number;
+  /** Pyramid: this player lifts a ball of their choice off the table for one more point. */
+  takes?: 0 | 1;
+  /** Pyramid: illegally potted balls that go back on the table. */
   respot?: number[];
-  /** Points the shooter earned this shot, including the combo bonus (Combo Pyramid). */
-  scored?: number;
 }
 
 /** Balls the shooter may legally strike first. */

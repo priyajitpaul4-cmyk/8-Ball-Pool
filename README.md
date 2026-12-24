@@ -6,10 +6,11 @@ A 3D eight-ball pool game for the browser. It installs like an app on phones, ta
 
 ## What is in it
 
-- **Modes:** quick match, versus computer (Easy, Medium, Hard, Expert), two players on one device, an eight-player knockout tournament, and free practice with undo.
-- **Game modes:** four games on one table engine — **8 Ball Pool** (the classic solids and stripes), **Combo Pyramid** (every ball is neutral, pot two at once for a bonus point), **Blackball** (British rules with reds, yellows and re-spotted colours) and **Free Play** (no clock, no fouls, bank racks and undo anything). Each game has its own rack, rules and scoreboard, and is played as a quick match, against the computer or with a friend where it makes sense.
+- **Games:** 8 Ball Pool, Combo Pyramid, Blackball and Free Play, all from the Game modes screen. Each has its own balls, rack and referee, and each card shows how it can be played and your record at it.
+- **Ways to play:** quick match, versus computer (Easy, Medium, Hard, Expert), two players on one device, an eight-player knockout tournament, and free practice with undo.
 - **Physics:** sliding and rolling, side, top and back spin, throw, cushions and pocket jaws, and a real multi-ball break. The aiming guide and the computer use the same simulation as the game.
 - **Rules:** open table, solids and stripes, fouls with ball in hand, illegal breaks, early or foul 8-balls. Calling the 8 and a shot clock are optional.
+- **Other rules:** Blackball follows the WPA rules (free shot after a foul, black on the break is racked again). Combo Pyramid follows the IPC combined pyramid rules (every ball scores, first to eight), but on this pool table: real pyramid uses a larger table with much tighter pockets. In both, balls cannot leave the table, so the rules for that never come up.
 - **Progress:** coins and levels, 6 tables, 6 cues, 5 ball sets, 20 achievements, three daily challenges, statistics and match history. Coins are only earned by playing. Equipment is cosmetic.
 
 ![Choosing between the four game modes](public/screenshots/modes.png)
@@ -54,21 +55,21 @@ To install: on Android, use the Install button on the main menu or the browser m
 ## Tests
 
 ```bash
-npm test           # physics, rules, match flow, progress, computer players (about a minute)
+npm test           # physics, rules of every game, match flow, progress, computer players (about two minutes)
 
 npm run build
 CHROME_PATH=/path/to/chrome npm run test:e2e    # plays the built game in Chrome
 CHROME_PATH=/path/to/chrome npm run test:modes     # plays all four game modes, saves screenshots
 ```
 
-The browser test uses real mouse, touch and key input on desktop, phone and tablet sizes. It plays a full match against the computer, and it shuts the server down to check offline play. Add `-- desktop`, `-- controls` or `-- touch` to run one part, and set `SHOTS=folder` to save screenshots. The modes test walks the Game modes screen, starts a match of each game and checks the rules, scoreboard and history.
+The browser test uses real mouse, touch and key input on desktop, phone and tablet sizes. It plays a full match against the computer, and it shuts the server down to check offline play. Add `-- desktop`, `-- controls`, `-- touch` or `-- games` to run one part, and set `SHOTS=folder` to save screenshots. The modes test walks the Game modes screen, starts a match of each game and checks the rules, scoreboard and history.
 
 ## Where things are
 
 | Folder | Contents |
 |---|---|
 | `src/physics` | Table geometry, ball simulation, racking. No dependencies |
-| `src/game` | Rules, match flow, the four game modes, aiming guide, tournament |
+| `src/game` | 8-ball rules (`rules.ts`), the other games (`variants.ts`), match flow, aiming guide, tournament |
 | `src/ai` | Shot planning, run in a background worker |
 | `src/render` | Three.js scene, camera, table, balls, cue and painted textures |
 | `src/audio` | All sound and music, generated in code |

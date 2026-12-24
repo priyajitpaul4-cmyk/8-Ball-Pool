@@ -1,14 +1,14 @@
 import { DIFFICULTIES, type Difficulty } from '../ai/ai';
 import { audio } from '../audio/audio';
 import type { MatchConfig, PlayerInfo } from '../game/match';
-import { GAMES, GAME_ART, GAME_BLURB, GAME_NAME, GAME_RULES, GAME_TAGLINE, PLAY_HINT, PLAY_NAME, PLAY_STYLES, type GameKind, type PlayStyle } from '../game/modes';
+import { GAME_NAME, GAMES, type GameId, type Layout } from '../game/variants';
 import { createTournament, nextOpponent, OPPONENTS, pairings, ROUNDS } from '../game/tournament';
 import { CATALOG, type BallSkin, type CueSkin, type ItemKind, type TableSkin } from '../store/catalog';
 import { ACHIEVEMENTS, buyItem, claimDaily, equipItem, itemStatus, levelOf, today } from '../store/progress';
 import { DEFAULT_KEYS, profile, resetProfile, save, type Action, type Settings } from '../store/store';
 import { ball, button, coins, h, icon, iconButton, modal, segmented } from './dom';
 
-export type Route = 'home' | 'modes' | 'mode' | 'versus' | 'local' | 'tournament' | 'daily' | 'gear' | 'awards' | 'stats' | 'settings' | 'profile';
+export type Route = 'home' | 'games' | 'versus' | 'local' | 'tournament' | 'daily' | 'gear' | 'awards' | 'stats' | 'settings' | 'profile';
 
 /** What screens may ask of the application. */
 export interface Shell {
@@ -20,7 +20,7 @@ export interface Shell {
   toggleFullscreen(): void;
   canInstall(): boolean;
   install(): void;
-  help(): void;
+  help(game?: GameId): void;
 }
 
 export const TIER: Record<Difficulty, { name: string; text: string }> = {
@@ -35,7 +35,14 @@ const me = (): PlayerInfo => ({ name: profile.name, avatar: profile.avatar, ai: 
 const rules = () => ({ callEight: profile.settings.callEight, shotClock: profile.settings.shotClock });
 const pickOpponent = () => OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
 
-export function quickMatch(game: GameKind = 'eight'): MatchConfig {
+/** The game chosen on the Game modes screen, used by the opponent screens that follow it. */
+let picked: GameId = 'eight';
+let viaGames = false;
+let freeLayout: Layout = 'eight';
+/** Where Back leads from a screen. */
+export const backOf = (r: Route): Route => (viaGames && (r === 'versus' || r === 'local') ? 'games' : 'home');
+
+export function quickMatch(game: GameId = 'eight'): MatchConfig {
   // Matched to form: difficulty follows the player's level and current streak.
   const { level } = levelOf(profile.xp);
   const i = Math.max(0, Math.min(3, Math.floor((level - 1) / 3) + (profile.stats.streak >= 3 ? 1 : 0)));
@@ -43,17 +50,15 @@ export function quickMatch(game: GameKind = 'eight'): MatchConfig {
 }
 
 export function render(route: Route, app: Shell): HTMLElement {
-  return { home, modes: modeSelect, mode: modeSetup, versus, local, tournament, daily, gear, awards, stats, settings, profile: profileScreen }[route](app);
+  return { home, games, versus, local, tournament, daily, gear, awards, stats, settings, profile: profileScreen }[route](app);
 }
 
 /* ---------- shared pieces ---------- */
-function sheetTo(app: Shell, title: string, cls: string, back: Route, body: (HTMLElement | null)[]) {
-  return h('section', { class: `sheet ${cls}`, 'aria-label': title },
-    h('header', { class: 'sheet-head' }, iconButton('back', 'Back', () => app.go(back)), h('h1', {}, title), coins(profile.coins)),
-    h('div', { class: 'sheet-body' }, body));
-}
 function sheet(app: Shell, title: string, cls: string, ...body: (HTMLElement | null)[]) {
-  return sheetTo(app, title, cls, 'home', body);
+  const back: Route = viaGames && (title === 'Versus computer' || title === 'Two players') ? 'games' : 'home';
+  return h('section', { class: `sheet ${cls}`, 'aria-label': title },
+    h('header', { class: 'sheet-head' }, iconButton('back', back === 'home' ? 'Back to menu' : 'Back to game modes', () => app.go(back)), h('h1', {}, title), coins(profile.coins)),
+    h('div', { class: 'sheet-body' }, body));
 }
 const bar = (v: number, max: number) => h('div', { class: 'bar' }, h('i', { style: { width: `${Math.min(100, (v / max) * 100)}%` } }));
 function avatarPicker(value: number, set: (n: number) => void) {
@@ -79,6 +84,8 @@ function nameInput(value: string, set: (s: string) => void, label: string) {
 
 /* ---------- home ---------- */
 function home(app: Shell) {
+  viaGames = false;
+  picked = 'eight';
   const lv = levelOf(profile.xp);
   const ready = today().filter((t) => t.done && !t.claimed).length;
   const doneN = today().filter((t) => t.done).length;
@@ -98,7 +105,7 @@ function home(app: Shell) {
       h('h1', { class: 'logo', 'aria-label': '8 Ball Pool' }, h('span', { class: 'logo-8' }, h('i', {}, '8')), h('span', { class: 'logo-t' }, h('span', {}, 'Ball'), h('span', {}, 'Pool'))),
       h('div', { class: 'modes' },
         button([h('b', {}, 'Quick match'), h('span', {}, 'Straight to the table, opponent at your level')], () => app.start(quickMatch()), 'mode primary'),
-        button([h('b', {}, 'Game modes'), h('span', {}, 'Eight Ball, Combo Pyramid, Blackball and Free Play')], () => app.go('modes'), 'mode entry'),
+        mode('Game modes', 'Pyramid, Blackball, Free Play and more', () => app.go('games')),
         mode('Versus computer', 'Choose from four levels', () => app.go('versus')),
         mode('Two players', 'Take turns on this device', () => app.go('local')),
         mode('Tournament', t?.status === 'live' ? `In progress: ${ROUNDS[t.round].toLowerCase()}` : 'Eight players, three rounds', () => app.go('tournament')),
@@ -109,113 +116,83 @@ function home(app: Shell) {
   );
 }
 
-/* ---------- game mode selection ---------- */
-/** The mode picked for the setup screen, and the way of playing it, if one is open. */
-let picked: GameKind = 'eight';
-let pickedStyle: PlayStyle | null = null;
-
-function modeSelect(app: Shell) {
-  return sheetTo(app, 'Game modes', 'wide-sheet', 'home', [
-    h('p', { class: 'lead' }, 'Four ways to play. Pick a mode, then choose a quick match, the computer or a friend.'),
-    h('div', { class: 'mode-grid' }, GAMES.map((g) => {
-      const played = profile.history.filter((m) => (m.game ?? 'eight') === g);
-      const won = played.filter((m) => m.won).length;
-      const styles = PLAY_STYLES[g];
-      return button([
-        h('img', { src: GAME_ART[g], alt: '', loading: 'lazy', decoding: 'async' }),
-        h('span', { class: 'mode-card-text' },
-          h('b', {}, GAME_NAME[g]),
-          h('span', {}, GAME_TAGLINE[g]),
-          h('span', { class: 'mode-tags' }, (styles.length ? styles.map((s) => PLAY_NAME[s]) : ['Solo practice']).map((t) => h('i', {}, t))),
-          played.length ? h('span', { class: 'muted' }, `${played.length} played · ${won} won`) : null),
-      ], () => {
-        picked = g;
-        pickedStyle = null;
-        app.go('mode');
-      }, 'mode-card');
-    })),
-  ]);
-}
-
-function modeSetup(app: Shell) {
-  const g = picked;
-  const styles = PLAY_STYLES[g];
-  const body: (HTMLElement | null)[] = [
-    h('div', { class: 'mode-hero' }, h('img', { src: GAME_ART[g], alt: '', decoding: 'async' })),
-    h('p', { class: 'lead' }, GAME_BLURB[g]),
-    h('h2', {}, 'Rules'),
-    h('ul', { class: 'rules' }, GAME_RULES[g].map(([t, d]) => h('li', {}, h('b', {}, t), h('span', {}, d)))),
-    h('h2', {}, 'How to play'),
-  ];
-  const back = () => {
-    pickedStyle = null;
-    app.go('mode');
+/* ---------- game modes ---------- */
+const GAME_INFO: Record<GameId, { title: string; text: string; facts: string }> = {
+  eight: { title: '8 Ball Pool', text: 'Solids against stripes. Clear your seven, then sink the black 8 to win.', facts: '7 solids, 7 stripes, the 8' },
+  pyramid: { title: 'Combo Pyramid', text: 'Fifteen white balls and one gold. Every ball scores, even the cue ball off another.', facts: 'First to 8 points' },
+  blackball: { title: 'Blackball', text: 'The British pub game. Reds against yellows, and a foul hands over a free shot.', facts: '7 reds, 7 yellows, 1 black' },
+  free: { title: 'Free Play', text: 'No opponent, no fouls, no clock. Pick your balls and arrange them as you like.', facts: 'Undo any shot' },
+};
+/** How each game can be played, shown as chips under its card. */
+const GAME_TAGS: Record<GameId, string[]> = {
+  eight: ['Quick match', 'Versus computer', 'Two players'],
+  pyramid: ['Quick match', 'Versus computer', 'Two players'],
+  blackball: ['Quick match', 'Versus computer', 'Two players'],
+  free: ['Solo practice', 'Four layouts'],
+};
+function games(app: Shell) {
+  viaGames = true;
+  const cards = h('div', { class: 'games', role: 'radiogroup', 'aria-label': 'Game' });
+  const foot = h('div', { class: 'games-foot' });
+  const show = () => {
+    const i = GAME_INFO[picked];
+    cards.querySelectorAll('button').forEach((b, k) => b.setAttribute('aria-checked', String(GAMES[k] === picked)));
+    foot.replaceChildren(
+      h('div', { class: 'games-pick' }, h('h2', {}, i.title), button('Rules', () => app.help(picked), 'ghost', { 'aria-label': `${i.title} rules` })),
+      h('div', { class: 'games-play' }, picked === 'free' ? [
+        segmented<Layout>('Balls', [['eight', '8-ball'], ['pyramid', 'Pyramid'], ['blackball', 'Blackball'], ['scatter', 'Scattered']], freeLayout, (v) => (freeLayout = v)),
+        button('Start Free Play', () => app.start({ mode: 'practice', game: 'free', layout: freeLayout, players: [me()], callEight: false, shotClock: 0 }), 'primary'),
+      ] : [
+        button('Quick match', () => app.start(quickMatch(picked)), 'primary'),
+        button('Versus computer', () => app.go('versus')),
+        button('Two players', () => app.go('local')),
+      ]),
+    );
   };
-  if (!styles.length) {
-    body.push(
-      h('p', { class: 'lead' }, 'Free Play is a solo table: no opponent, no shot clock and nothing on the line.'),
-      button('Start Free Play', () => app.start({ mode: 'practice', game: 'free', players: [me()], callEight: false, shotClock: 0 }), 'primary wide'),
-    );
-  } else if (pickedStyle === null) {
-    body.push(h('div', { class: 'modes' }, styles.map((s) => button(
-      [h('b', {}, PLAY_NAME[s]), h('span', {}, PLAY_HINT[s])],
-      () => {
-        if (s === 'quick') app.start(quickMatch(g));
-        else {
-          pickedStyle = s;
-          app.go('mode');
-        }
-      },
-      'mode',
-    ))));
-  } else if (pickedStyle === 'ai') {
-    body.push(
-      h('p', { class: 'lead' }, 'Pick an opponent. Tougher players pay more coins and experience.'),
-      h('div', { class: 'tiers' }, tierList(app, g)),
-      button('Choose a different way to play', back, 'ghost'),
-    );
-  } else {
-    body.push(...localBody(app, g), button('Choose a different way to play', back, 'ghost'));
+  for (const g of GAMES) {
+    const i = GAME_INFO[g];
+    const played = profile.history.filter((m) => (m.game ?? 'eight') === g);
+    const won = played.filter((m) => m.won).length;
+    cards.append(button([
+      h('img', { src: `./games/${g}.jpg`, alt: '', width: 720, height: 720, draggable: 'false' }),
+      h('span', { class: 'game-text' }, h('b', {}, i.title), h('span', {}, i.text), h('em', {}, i.facts),
+        h('span', { class: 'mode-tags' }, GAME_TAGS[g].map((t) => h('i', {}, t))),
+        played.length ? h('span', { class: 'muted' }, `${played.length} played · ${won} won`) : null),
+    ], () => { picked = g; show(); }, 'game', { role: 'radio' }));
   }
-  return sheetTo(app, GAME_NAME[g], 'wide-sheet', 'modes', body);
+  show();
+  return h('section', { class: 'sheet games-sheet', 'aria-label': 'Game modes' },
+    h('header', { class: 'sheet-head' }, iconButton('back', 'Back to menu', () => app.go('home')), h('h1', {}, 'Game modes'), coins(profile.coins)),
+    h('div', { class: 'sheet-body' }, cards),
+    foot);
 }
 
-/* ---------- play style setup ---------- */
-/** Difficulty list that starts a match of the given game mode. */
-function tierList(app: Shell, game: GameKind): HTMLElement[] {
-  const opp = pickOpponent();
-  return DIFFICULTIES.map((d, i) => {
-    const r = profile.stats.byDifficulty[d];
-    return button([h('span', { class: 'pips' }, [0, 1, 2, 3].map((k) => h('i', { class: k <= i ? 'on' : '' }))), h('span', { class: 'tier-text' }, h('b', {}, TIER[d].name), h('span', {}, TIER[d].text)), h('span', { class: 'record' }, r.won + r.lost ? `${r.won} won, ${r.lost} lost` : 'Not played')],
-      () => app.start({ mode: 'ai', game, players: [me(), { ...opp, ai: d }], title: TIER[d].name, ...rules() }), 'tier');
-  });
-}
-
+/* ---------- mode setup ---------- */
 function versus(app: Shell) {
+  const opp = pickOpponent();
   return sheet(app, 'Versus computer', 'narrow',
-    h('p', { class: 'lead' }, 'Pick an opponent. Tougher players pay more coins and experience.'),
-    h('div', { class: 'tiers' }, tierList(app, 'eight')),
+    h('p', { class: 'lead' }, `${viaGames ? `${GAME_INFO[picked].title}. ` : ''}Pick an opponent. Tougher players pay more coins and experience.`),
+    h('div', { class: 'tiers' }, DIFFICULTIES.map((d, i) => {
+      const r = profile.stats.byDifficulty[d];
+      return button([h('span', { class: 'pips' }, [0, 1, 2, 3].map((k) => h('i', { class: k <= i ? 'on' : '' }))), h('span', { class: 'tier-text' }, h('b', {}, TIER[d].name), h('span', {}, TIER[d].text)), h('span', { class: 'record' }, r.won + r.lost ? `${r.won} won, ${r.lost} lost` : 'Not played')],
+        () => app.start({ mode: 'ai', game: picked, players: [me(), { ...opp, ai: d }], title: TIER[d].name, ...rules() }), 'tier');
+    })),
   );
 }
 
-/** Name and avatar form that starts a two-player match of the given game mode. */
-function localBody(app: Shell, game: GameKind): HTMLElement[] {
+function local(app: Shell) {
   let name = profile.lastLocalName;
   let avatar = profile.avatar === 10 ? 11 : 10;
-  return [
-    h('p', { class: 'lead' }, `${profile.name} plays someone sitting next to them. The break is decided at random.`),
+  return sheet(app, 'Two players', 'narrow',
+    h('p', { class: 'lead' }, `${viaGames ? `${GAME_INFO[picked].title}. ` : ''}${profile.name} plays someone sitting next to them. The break is decided at random.`),
     nameInput(name, (v) => (name = v), 'Second player'),
     avatarPicker(avatar, (n) => (avatar = n)),
     button('Start match', () => {
       profile.lastLocalName = name;
       save();
-      app.start({ mode: 'local', game, players: [me(), { name, avatar, ai: null }], ...rules() });
+      app.start({ mode: 'local', game: picked, players: [me(), { name, avatar, ai: null }], ...rules() });
     }, 'primary wide'),
-  ];
-}
-
-function local(app: Shell) {
-  return sheet(app, 'Two players', 'narrow', ...localBody(app, 'eight'));
+  );
 }
 
 function tournament(app: Shell) {
@@ -326,6 +303,12 @@ function stats(app: Shell) {
     h('div', { class: 'tiles' }, tile(s.played, 'Matches'), tile(s.won, 'Won'), tile(pct(s.won, s.played), 'Win rate'), tile(pct(s.pots, s.shots), 'Shots potted'), tile(s.balls, 'Balls potted'), tile(s.bestRun, 'Best run'), tile(s.bestStreak, 'Best win streak'), tile(s.runouts, 'Break and runs'), tile(s.banks, 'Bank shots'), tile(s.fouls, 'Fouls'), tile(s.titles, 'Titles'), tile(time, 'Time played')),
     h('h2', {}, 'By opponent'),
     h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Level', 'Won', 'Lost', 'Win rate'].map((x) => h('th', {}, x)))), h('tbody', {}, DIFFICULTIES.map((d) => { const r = s.byDifficulty[d]; return h('tr', {}, h('td', {}, TIER[d].name), h('td', {}, r.won), h('td', {}, r.lost), h('td', {}, pct(r.won, r.won + r.lost))); }))),
+    h('h2', {}, 'By game'),
+    h('table', { class: 'data' }, h('thead', {}, h('tr', {}, ['Game', 'Won', 'Lost', 'Win rate'].map((x) => h('th', {}, x)))), h('tbody', {}, (['eight', 'pyramid', 'blackball'] as const).map((g) => {
+      const { pyramid: a, blackball: b } = s.byGame;
+      const r = g === 'eight' ? { won: s.won - a.won - b.won, lost: s.played - s.won - a.lost - b.lost } : s.byGame[g];
+      return h('tr', {}, h('td', {}, GAME_NAME[g]), h('td', {}, r.won), h('td', {}, r.lost), h('td', {}, pct(r.won, r.won + r.lost)));
+    }))),
     h('h2', {}, 'Match history'),
     profile.history.length
       ? h('ul', { class: 'history' }, profile.history.map((m) => h('li', {}, h('span', { class: `res ${m.won ? 'w' : 'l'}` }, m.mode === 'local' ? (m.won ? 'P1' : 'P2') : m.won ? 'Won' : 'Lost'), ball(m.avatar), h('span', { class: 'hist-main' }, h('b', {}, m.opponent), h('span', { class: 'muted' }, `${m.game && m.game !== 'eight' ? `${GAME_NAME[m.game]}, ` : ''}${MODE_NAME[m.mode]}${m.difficulty ? `, ${TIER[m.difficulty].name}` : ''}${m.reason === 'forfeit' ? ', conceded' : ''}`)), h('span', { class: 'hist-num' }, `${m.pots}/${m.shots} potted`), h('span', { class: 'hist-num' }, ago(m.at)))))
@@ -417,7 +400,27 @@ function settings(app: Shell) {
 }
 
 /* ---------- help ---------- */
-export function helpModal(close: () => void) {
+const RULES: Record<GameId, string[]> = {
+  eight: [
+    'Your first pot after the break decides whether you play solids (1 to 7) or stripes (9 to 15). Clear your group, then pot the 8 to win.',
+    'Potting the cue ball, missing your own balls first, or sending nothing to a cushion is a foul and gives your opponent ball in hand. Potting the 8 early, or fouling while potting it, loses the match.',
+  ],
+  blackball: [
+    'Break from behind the line. A ball must drop, or two must cross the middle of the table. Pot only one colour on a normal shot after that and it is yours. Clear your seven, then pot the black to win.',
+    'Hit your own colour first, and pot a ball or send one to a cushion. If you are snookered, no cushion is needed. You may pot both colours in one shot, but not only your opponent\'s.',
+    'After a foul your opponent starts with a free shot: any ball may be hit first, with the cue ball where it lies or behind the line. Black on the break is racked again. Black too early, or on a foul, loses.',
+  ],
+  pyramid: [
+    'Fifteen white balls and a gold cue ball. Pot any white ball for a point and keep your turn. First to eight wins.',
+    'The cue ball scores too if it drops after hitting another ball. Tap any white ball to take it off for the point, then play from behind the line. From there a ball beyond the line must be hit first.',
+    'Play with purpose: a shot must pot something, or send a ball to two different cushions, or to one cushion and across the middle. Otherwise it is a foul. Nothing scores on a foul, and your opponent takes a ball, then plays or makes you play again.',
+  ],
+  free: [
+    'There are no rules here. Pot anything in any order, including the black.',
+    'Move balls lets you drag every ball until your next shot. Undo takes back the last shot. If the cue ball drops, place it anywhere.',
+  ],
+};
+export function helpModal(close: () => void, game: GameId = 'eight') {
   const touch = matchMedia('(pointer: coarse)').matches;
   const k = profile.settings.keys;
   const li = (t: string, d: string) => h('li', {}, h('b', {}, t), h('span', {}, d));
@@ -427,8 +430,7 @@ export function helpModal(close: () => void) {
       li('Shoot', touch ? 'Pull the power slider down and let go. Slide it back to the top to cancel.' : `Pull the power slider down and let go, or set power with the up and down arrows and press ${keyName(k.shoot)}.`),
       li('Spin', 'Press the cue ball button and choose where the tip strikes. Low draws the ball back, high follows through, left and right change the angle off a cushion.'),
       li('View', 'Switch between the table, the cue and straight down. Pinch or scroll to zoom.')),
-    h('h3', {}, 'Rules'),
-    h('p', {}, 'Your first pot after the break decides whether you play solids (1 to 7) or stripes (9 to 15). Clear your group, then pot the 8 to win.'),
-    h('p', {}, 'Potting the cue ball, missing your own balls first, or sending nothing to a cushion is a foul and gives your opponent ball in hand. Potting the 8 early, or fouling while potting it, loses the match.')),
+    h('h3', {}, game === 'eight' ? 'Rules' : `${GAME_INFO[game].title} rules`),
+    RULES[game].map((t) => h('p', {}, t))),
   [button('Got it', close, 'primary')], close);
 }

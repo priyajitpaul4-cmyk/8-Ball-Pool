@@ -5,7 +5,7 @@
 import { preview } from 'vite';
 import puppeteer from 'puppeteer-core';
 
-const only = process.argv[2]; // desktop, controls or touch; all when omitted
+const only = process.argv[2]; // desktop, controls, touch, games or game-sizes; all when omitted
 const shots = process.env.SHOTS; // optional folder for screenshots
 const server = await preview({ preview: { port: 4199, host: '127.0.0.1' }, logLevel: 'error' });
 const url = 'http://127.0.0.1:4199/?test';
@@ -27,6 +27,7 @@ async function open(viewport, ctx) {
   await page.setViewport(viewport);
   page.on('pageerror', (e) => check('no page errors', false, e.message));
   page.on('console', (m) => m.type() === 'error' && check('no console errors', false, m.text()));
+  page.setDefaultNavigationTimeout(200000);
   await page.goto(url);
   await page.waitForFunction('window.app', { timeout: 90000 });
   // Software rendering is slow; low detail changes nothing about play.
@@ -165,7 +166,7 @@ if (!only || only === 'desktop') {
   }
   await page.waitForFunction('window.app', { timeout: 90000 });
   check('tournament progress is saved', await page.evaluate(() => document.querySelector('.home').textContent.includes('semi-final')));
-  for (const r of ['daily', 'gear', 'awards', 'stats', 'settings', 'profile', 'local', 'modes']) {
+  for (const r of ['daily', 'gear', 'awards', 'stats', 'settings', 'profile', 'local', 'games']) {
     await page.evaluate((q) => app.go(q), r);
     const wide = await page.evaluate(() => { const b = document.querySelector('.sheet-body'); return b.scrollWidth - b.clientWidth; });
     check(`${r} screen fits`, wide <= 1);
@@ -366,6 +367,139 @@ if (!only || only === 'touch') for (const [name, vp] of Object.entries({
   check(`${name}: play continues`, (await page.evaluate(() => app.match.phase)) === 'aim');
   await snap(page, `${name.replace(' ', '-')}-play`);
   await ctx.close();
+}
+
+/* ---------- the other games, each on its own ---------- */
+if (!only || only === 'games' || only === 'game-sizes') {
+  const pick = async (page, title) => { await page.evaluate(() => app.go('games')); await click(page, title, '.game'); };
+  const state = (page) => page.evaluate(() => { const m = app.match; return { game: m.game, mode: m.config.mode, set: m.set, phase: m.phase, current: m.current, taking: m.taking, choices: m.choices, scores: m.scores, left: m.onTable.length, ai: m.config.players[1]?.ai ?? null }; });
+  const clear = (page) => page.evaluate(() => { if (document.querySelector('.modal')) [...document.querySelectorAll('.modal button')].find((b) => b.textContent === 'Got it')?.click(); });
+  const tapBall = async (page) => { const s = await page.evaluate(() => { app.stage.cut(); app.tick(0.016); const m = app.match; const b = m.world.balls.find((q) => q.id && q.state === 0); return { ...app.stage.toScreen(b.x, b.y), id: b.id }; }); await page.mouse.click(s.x, s.y); return s.id; };
+  /** Play a whole match from the first seat with imperfect shots. The computer uses its own turns. */
+  const playOut = async (page, name) => {
+    let taps = 0;
+    let end = '';
+    for (let i = 0; i < 250 && end !== 'over'; i++) {
+      end = await untilIdle(page);
+      if (end !== 'aim') break;
+      const s = await state(page);
+      if (s.taking) {
+        await tapBall(page);
+        const t = await state(page);
+        if (t.left !== s.left - 1) return check(`${name}: tapping a ball takes it`, false);
+        if (!taps++) await snap(page, `${name}-choice`);
+        continue;
+      }
+      if (s.choices.length) { await click(page, i % 2 ? 'Play on' : 'Make', '.choice button'); continue; }
+      if (i === 3) await snap(page, `${name}-match`);
+      await page.evaluate(() => { const m = app.match; m.setAngle(m.aim.angle + (Math.random() - 0.5) * 0.06); m.setPower(m.breakShot ? 1 : 0.35 + Math.random() * 0.3); m.shoot(); });
+    }
+    check(`${name}: a match against the computer reaches a result`, end === 'over', JSON.stringify(await state(page)));
+    await page.waitForSelector('.result', { timeout: 60000 });
+    await snap(page, `${name}-result`);
+    return taps;
+  };
+  if (only !== 'game-sizes') {
+  const ctx = await browser.createBrowserContext();
+  const page = await open({ width: 1280, height: 720 }, ctx);
+  await click(page, 'Game modes');
+  check('home opens the game modes screen', (await page.$$('.game')).length === 4);
+  check('every card has its picture', await page.evaluate(async () => { const all = [...document.querySelectorAll('.game img')]; await Promise.all(all.map((i) => i.decode())); return all.length === 4 && all.every((i) => i.naturalWidth > 300); }));
+  await snap(page, 'games');
+
+  for (const [title, game, reason] of [['8 Ball Pool', 'eight', /^eight/], ['Combo Pyramid', 'pyramid', /^first-to-eight/], ['Blackball', 'blackball', /^black-/]]) {
+    await pick(page, title);
+    await click(page, 'Quick match', '.games-play button');
+    let s = await state(page);
+    check(`${game}: quick match starts against a computer`, s.game === game && s.mode === 'quick' && !!s.ai && s.set === game);
+    if (game !== 'eight') check(`${game}: its rules are shown the first time`, await page.$eval('.modal', (e, t) => e.textContent.includes(`${t} rules`), title));
+    await clear(page);
+    check(`${game}: racks 15 balls`, s.left === 15);
+    await snap(page, `${game}-rack`);
+    await page.evaluate(() => app.leave());
+
+    await pick(page, title);
+    await click(page, 'Two players', '.games-play button');
+    await click(page, 'Start match');
+    s = await state(page);
+    check(`${game}: two players start a match`, s.game === game && s.mode === 'local' && s.ai === null);
+    await page.evaluate(() => { app.match.setPower(1); app.match.shoot(); });
+    await advance(page, 20);
+    check(`${game}: play continues after the break`, (await state(page)).phase === 'aim');
+    await page.evaluate(() => app.leave());
+
+    await pick(page, title);
+    await click(page, 'Versus computer', '.games-play button');
+    await click(page, 'Easy', '.tier');
+    s = await state(page);
+    check(`${game}: versus computer starts at the chosen level`, s.game === game && s.mode === 'ai' && s.ai === 'easy');
+    await playOut(page, game);
+    const h = await page.evaluate(() => JSON.parse(localStorage['eight-ball-pool']).history[0]);
+    check(`${game}: the result is recorded under its own name`, h.game === game && reason.test(h.reason), h.reason);
+    await click(page, 'Rematch');
+    s = await state(page);
+    check(`${game}: rematch racks again from nil`, s.left === 15 && s.scores.join() === '0,0' && s.game === game);
+    await page.evaluate(() => app.leave());
+  }
+
+  await pick(page, 'Free Play');
+  await click(page, 'Blackball', '.games-play .seg');
+  await click(page, 'Start Free Play');
+  let s = await state(page);
+  check('free: starts with the chosen balls and no opponent', s.game === 'free' && s.mode === 'practice' && s.set === 'blackball' && s.ai === null);
+  await click(page, 'Move balls');
+  const from = await page.evaluate(() => { app.stage.cut(); app.tick(0.016); const b = app.match.world.balls[8]; return app.stage.toScreen(b.x, b.y); });
+  const to = await page.evaluate(() => app.stage.toScreen(0, 0.2));
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.up();
+  const moved = await page.evaluate(() => { const w = app.match.world.balls; return w.filter((b) => b.id && Math.hypot(b.x, b.y - 0.2) < 0.06).map((b) => b.id); });
+  check('free: a ball can be dragged to a new place', moved.length === 1, `ball ${moved}`);
+  await snap(page, 'free-arranged');
+  await page.evaluate(() => { app.match.setPower(0.8); app.match.shoot(); });
+  await advance(page, 20);
+  await click(page, 'Undo');
+  check('free: undo brings the arranged table back', await page.evaluate((id) => Math.hypot(app.match.world.balls[id].x, app.match.world.balls[id].y - 0.2) < 0.06, moved[0]));
+  await click(page, 'Rack');
+  check('free: rack sets the balls up again', (await state(page)).left === 15);
+  await page.evaluate(() => app.leave());
+  await page.evaluate(() => app.go('stats'));
+  check('statistics list the games', await page.evaluate(() => ['8-ball', 'Combo Pyramid', 'Blackball'].every((t) => document.querySelector('.sheet').textContent.includes(t))));
+  await snap(page, 'games-stats');
+  await click(page, '', '[aria-label="Back to menu"]');
+  await click(page, 'Practice');
+  check('home practice is still the ordinary table', (await state(page)).game === 'eight');
+  await ctx.close();
+  }
+
+  for (const [name, viewport] of [['phone', { width: 390, height: 844, isMobile: true, hasTouch: true }], ['small-phone', { width: 360, height: 640, isMobile: true, hasTouch: true }], ['wide-phone', { width: 740, height: 360, isMobile: true, hasTouch: true }], ['tablet', { width: 820, height: 1180, isMobile: true, hasTouch: true }]]) {
+    const c = await browser.createBrowserContext();
+    const q = await open(viewport, c);
+    await snap(q, `home-${name}`);
+    const cut = () => q.evaluate(() => document.getAnimations().forEach((a) => a.effect.getTiming().iterations === 1 && a.finish()) ?? [...document.querySelectorAll('.home button, .games-foot button')].filter((b) => { const r = b.getBoundingClientRect(); return r.left < 0 || r.right > innerWidth + 1 || r.bottom > innerHeight + 1 || r.top < 0; }).map((b) => b.textContent).join());
+    check(`${name}: home fits`, (await cut()) === '', await cut());
+    await click(q, 'Game modes');
+    await click(q, 'Free Play', '.game');
+    check(`${name}: game modes fit`, (await cut()) === '' && (await q.evaluate(() => { const b = document.querySelector('.sheet-body'); return b.scrollWidth - b.clientWidth; })) <= 1, await cut());
+    await click(q, 'Combo Pyramid', '.game');
+    await snap(q, `games-${name}`);
+    if (name === 'phone' || name === 'wide-phone') {
+      await click(q, 'Two players', '.games-play button');
+      await click(q, 'Start match');
+      await clear(q);
+      // A break that is far too soft: the opponent takes a ball by touch, then decides.
+      await q.evaluate(() => { app.match.setPower(0.1); app.match.shoot(); });
+      await advance(q, 15);
+      const t = await q.evaluate(() => { app.stage.cut(); app.tick(0.016); const m = app.match; const b = m.world.balls.find((x) => x.id && x.state === 0); return { ...app.stage.toScreen(b.x, b.y), taking: m.taking }; });
+      await q.touchscreen.tap(t.x, t.y);
+      const r = await state(q);
+      check(`${name}: a ball is taken by touch after a foul`, t.taking && r.left === 14 && r.choices.length === 3);
+      await snap(q, `pyramid-${name}`);
+      check(`${name}: choices fit`, await q.evaluate(() => [...document.querySelectorAll('.choice button')].every((b) => { const x = b.getBoundingClientRect(); return x.left >= 0 && x.right <= innerWidth && x.bottom <= innerHeight; })));
+    }
+    await c.close();
+  }
 }
 
 await browser.close();
